@@ -89,9 +89,9 @@
 ## 9. Packaging, quality gates, acceptance and docs
 
 - [x] 9.1 Add `DocTest/PrintJobContent.py` to the wheel and sdist baselines. Verify the parity gate passes on a fresh `uv build`, `uvx ruff check DocTest` is clean, and `uv run --locked --no-build --with mypy mypy DocTest` is clean.
-- [ ] 9.2 Add acceptance tests to `atest/PrintJobs.robot`: text of `invoice.pcl`, the same-driver logo pair, the one-character change, the date pattern, the PDF comparison, the conversion round trip, ink coverage and monochrome. Verify they pass locally (Windows, GhostPCL 10.08.0) and on CI (Linux, GhostPCL 9.56.1). Arial-dependent cases skip on CI.
+- [x] 9.2 Add acceptance tests to `atest/PrintJobs.robot`: text of `invoice.pcl`, the same-driver logo pair, the one-character change, the date pattern, the PDF comparison, the conversion round trip, ink coverage and monochrome. Verify they pass locally (Windows, GhostPCL 10.08.0) and on CI (Linux, GhostPCL 9.56.1). Arial-dependent cases skip on CI.
 - [x] 9.3 Add a README section "Compare the text and content of print jobs" covering the extraction methods, confidence, `font_dirs`, the within-driver vs cross-language accuracy note, the content model for alignment, and the renderer version. Verify every README example runs as a Robot test against the fixtures.
-- [ ] 9.4 Run the full unit suite and all acceptance suites. Verify 0 failures locally and on CI, and that the existing print-job, ticket and rendering tests are unchanged.
+- [x] 9.4 Run the full unit suite and all acceptance suites. Verify 0 failures locally and on CI, and that the existing print-job, ticket and rendering tests are unchanged.
 
 ## Workflow follow-up
 
