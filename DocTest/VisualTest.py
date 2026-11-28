@@ -14,6 +14,7 @@ from robot.libraries.BuiltIn import BuiltIn
 
 from DocTest.DocumentRepresentation import DocumentRepresentation
 from DocTest.Downloader import download_file_from_url, is_url
+from DocTest.PrintJobContent import warn_on_renderer_mismatch
 from DocTest.ReferencePromotion import promote_candidate_to_reference
 from DocTest.ResultWriter import RESULT_LOG_PREFIX, ComparisonResultWriter
 from DocTest.config import DEFAULT_CONFIDENCE
@@ -506,6 +507,7 @@ class VisualTest:
             **force_kwargs,
             **kwargs,
         )
+        warn_on_renderer_mismatch(reference_image, candidate_image)
 
         watermarks = []
 

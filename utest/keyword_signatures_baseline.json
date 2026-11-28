@@ -42,6 +42,19 @@
       "property",
       "value"
     ],
+    "Compare Print Job Ink Coverage": [
+      "reference",
+      "candidate",
+      "tolerance=0.005"
+    ],
+    "Compare Print Job Text": [
+      "reference",
+      "candidate",
+      "ignore_patterns=None",
+      "case_sensitive=True",
+      "similarity=1.0",
+      "font_dirs=None"
+    ],
     "Compare Print Job Tickets": [
       "reference",
       "candidate",
@@ -54,15 +67,42 @@
       "test_file",
       "ignore_properties=None"
     ],
+    "Convert Print Job To Pdf": [
+      "print_job",
+      "output=None"
+    ],
     "Get Pcl Print Job": [
       "filename"
     ],
     "Get Postscript Print Job": [
       "filename"
     ],
+    "Get Print Job Content": [
+      "print_job",
+      "font_dirs=None"
+    ],
+    "Get Print Job Text": [
+      "print_job",
+      "page=None",
+      "assertion_operator=None",
+      "assertion_expected=None",
+      "message=None",
+      "font_dirs=None"
+    ],
     "Get Print Job Ticket": [
       "print_job",
       "mapping=None"
+    ],
+    "Print Job Should Be Monochrome": [
+      "print_job",
+      "page=None"
+    ],
+    "Print Job Should Contain Text": [
+      "print_job",
+      "*expected",
+      "page=None",
+      "regex=False",
+      "font_dirs=None"
     ],
     "Print Job Ticket Should Contain": [
       "print_job",

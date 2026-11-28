@@ -1,11 +1,19 @@
 import logging
-from pprint import pformat
+import os
 import re
-from typing import Dict, List, Optional, Union
+import shutil
+from pathlib import Path
+from pprint import pformat
+from typing import Any, Dict, List, Optional, Union
+from assertionengine import AssertionOperator, verify_assertion
 from deepdiff import DeepDiff
 from robot.api import logger as robot_logger
 from robot.api.deco import keyword, not_keyword
+from robot.libraries.BuiltIn import BuiltIn, RobotNotRunningError
+from robot.utils import is_truthy
 from DocTest.Downloader import is_url, download_file_from_url
+from DocTest.PrintJobContent import (coloured_pages, compare_text, convert_print_job, ink_coverage,
+                                     ink_differences, read_contents, text_contains, warn_on_renderer_mismatch)
 from DocTest.PrintJobParsing import count_postscript_pages, read_pcl_pages, read_postscript
 from DocTest.PrintJobTicket import read_ticket, ticket_differences, ticket_mismatches
 
@@ -434,6 +442,220 @@ def print_job_ticket_should_contain(print_job, page: Optional[int] = None,
     if mismatches:
         raise AssertionError("The print job ticket does not contain the expected settings:\n"
                              + "\n".join(mismatches))
+
+
+# --------------------------------------------------------------------------
+# Page content: text, ink coverage, PDF form
+# --------------------------------------------------------------------------
+
+def _local(print_job) -> str:
+    return download_file_from_url(print_job) if is_url(print_job) else str(print_job)
+
+
+def _string_list(value) -> List[str]:
+    """A list argument that also accepts a single string (one item, never split)."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, (str, os.PathLike)):
+        return [str(value)]
+    return [str(part) for part in value]
+
+
+@keyword
+def get_print_job_text(print_job, page: Optional[int] = None,
+                       assertion_operator: Optional[AssertionOperator] = None, assertion_expected: Any = None,
+                       message: Optional[str] = None, font_dirs: Union[List[str], str, None] = None):
+    """Returns the text of a PCL 5, PCL XL or PostScript job (or a PDF), optionally asserting it.
+
+    ``print_job`` is a print file (local path or url). The text is returned
+    line by line in reading order; pages are separated by a form feed
+    (``\\f``). With ``page``, only the text of that page (1-based) is returned.
+
+    Text drawn with fonts the driver downloaded is decoded first, because
+    drivers number their characters arbitrarily. Every page is read with the
+    first method that can decode it:
+
+    - ``direct``: fonts whose character codes are real characters;
+    - ``font_match``: PCL XL TrueType fonts identified by their character
+      widths against installed fonts and the fonts in ``font_dirs``;
+    - ``glyph_vote``: each glyph shape mapped to a character by OCR majority vote;
+    - ``ocr``: whole-page OCR, for pages without a usable text layer.
+
+    `Get Print Job Content` reports the method and a confidence per page.
+    Decoding with OCR needs Tesseract; without it such pages fail with an
+    error instead of returning undecoded characters.
+
+    ``assertion_operator`` and ``assertion_expected`` check the text with the
+    library's assertion operators (``==``, ``contains``, ``matches``, ...).
+
+    Examples:
+    | ${text}    `Get Print Job Text`    invoice.pcl
+    | `Get Print Job Text`    invoice.pcl    1    contains    Total
+    | `Get Print Job Text`    invoice.pcl    font_dirs=${CURDIR}/fonts
+    """
+    content = read_contents([_local(print_job)], _string_list(font_dirs))[0]
+    text = content.text(int(page) if page is not None else None)
+    return verify_assertion(text, assertion_operator, assertion_expected, message or "")
+
+
+@keyword
+def print_job_should_contain_text(print_job, *expected: str, page: Optional[int] = None, regex: bool = False,
+                                  font_dirs: Union[List[str], str, None] = None):
+    """Checks that the text of a print job contains every expected string.
+
+    The text is read as in `Get Print Job Text`, with whitespace collapsed.
+    Without ``page`` every expected string may be on any page; with ``page``
+    it must be on that page. With ``regex=True`` the expected values are
+    regular expressions. The keyword fails naming every value not found.
+
+    Examples:
+    | `Print Job Should Contain Text`    invoice.pcl    Invoice    Total
+    | `Print Job Should Contain Text`    invoice.pcl    Total: \\\\$\\\\d+\\\\.\\\\d\\\\d    page=1    regex=True
+    """
+    if not expected:
+        raise ValueError("Name at least one expected text.")
+    content = read_contents([_local(print_job)], _string_list(font_dirs))[0]
+    missing = text_contains(content, expected, int(page) if page is not None else None, is_truthy(regex))
+    if missing:
+        where = f"page {page} of " if page is not None else ""
+        raise AssertionError(f"The text of {where}{print_job} does not contain: " + ", ".join(missing))
+
+
+@keyword
+def compare_print_job_text(reference, candidate, ignore_patterns: Union[List[str], str, None] = None,
+                           case_sensitive: bool = True, similarity: float = 1.0,
+                           font_dirs: Union[List[str], str, None] = None):
+    """Compares the text of two print jobs page by page.
+
+    ``reference`` and ``candidate`` are PCL 5, PCL XL or PostScript jobs or
+    PDF documents, in any combination: a job can be compared with the PDF it
+    was printed from, or with its rendition in another printer language.
+
+    Both jobs are decoded together (see `Get Print Job Text`): glyphs with the
+    same shape decode to the same character in both, so jobs from the same
+    driver are compared exactly even where OCR is involved. Jobs from different
+    drivers or languages share no glyph shapes; their comparison depends on the
+    decoding quality, which the report states per page.
+
+    Before comparing, lines are stripped, whitespace is collapsed and empty
+    lines are dropped. Lines matching any regular expression in
+    ``ignore_patterns`` are dropped on both sides. ``case_sensitive=False``
+    ignores letter case. A page pair whose similarity ratio (0..1) is at least
+    ``similarity`` counts as equal (default ``1``: exact).
+
+    The keyword fails with the differing lines, e.g. ``page 2: - Total: 12.00``
+    and ``page 2: + Total: 13.00``, each page's similarity and decoding method,
+    and a differing page count.
+
+    Examples:
+    | `Compare Print Job Text`    reference.pcl    candidate.pcl
+    | `Compare Print Job Text`    reference.pcl    candidate.pcl    ignore_patterns=Date: .*
+    | `Compare Print Job Text`    invoice.pdf    invoice.pcl    similarity=0.98
+    """
+    reference_path, candidate_path = _local(reference), _local(candidate)
+    warn_on_renderer_mismatch(reference_path, candidate_path)
+    ref_content, cand_content = read_contents([reference_path, candidate_path], _string_list(font_dirs))
+    robot_logger.info("Reference text:\n" + ref_content.text().replace("\f", "\n--- page break ---\n"))
+    robot_logger.info("Candidate text:\n" + cand_content.text().replace("\f", "\n--- page break ---\n"))
+    report = compare_text(ref_content, cand_content, _string_list(ignore_patterns), is_truthy(case_sensitive),
+                          float(similarity))
+    if report:
+        shown = report[:20]
+        if len(report) > 20:
+            shown.append(f"... and {len(report) - 20} more")
+        raise AssertionError("The compared print job texts are different:\n" + "\n".join(shown))
+
+
+@keyword
+def get_print_job_content(print_job, font_dirs: Union[List[str], str, None] = None):
+    """Returns the content of a print job page by page, as a dictionary.
+
+    - ``source``, ``renderer``, ``renderer_version``, ``page_count``
+    - ``pages``: one entry per page with
+      - ``number`` and ``job``: the index of the job (UEL/PJL section) the page
+        belongs to, or ``None`` when it cannot be told;
+      - ``lines``, ``method`` and ``confidence`` (see `Get Print Job Text`);
+      - ``text_fingerprint``: a hash of the page's normalized text;
+      - ``image_fingerprint``: a 256-bit difference hash of the rendered page;
+      - ``ink``: cyan, magenta, yellow and black coverage (fractions of the page area).
+
+    Fingerprints are equal for pages with the same text or the same look and
+    can be used to find pages again in another job. They depend on the renderer
+    version.
+
+    Example:
+    | ${content}    `Get Print Job Content`    statement.pcl
+    | Should Be Equal    ${content}[pages][0][method]    direct
+    """
+    return read_contents([_local(print_job)], _string_list(font_dirs), fingerprints=True, ink=True)[0].as_dict()
+
+
+@keyword
+def convert_print_job_to_pdf(print_job, output: Optional[str] = None):
+    """Converts a PCL or PostScript job to PDF and returns the PDF's path.
+
+    The conversion is reproducible: the same job converted with the same
+    renderer version gives a byte-identical file. The PDF can be used with
+    ``PdfTest`` or kept as a baseline. Its producer names the Ghostscript
+    version; comparing a job with a PDF from another version logs a warning.
+
+    ``output`` is the path of the PDF. By default it is ``<stem>.pdf`` in the
+    Robot Framework output directory.
+
+    Example:
+    | ${pdf}    `Convert Print Job To Pdf`    invoice.pcl
+    | `Compare Pdf Documents`    reference.pdf    ${pdf}    compare=text
+    """
+    source = Path(_local(print_job))
+    if source.suffix.lower() == ".pdf":
+        raise AssertionError(f"{source} is already a PDF document.")
+    conversion = convert_print_job(source)
+    if output is None:
+        try:
+            output_dir = BuiltIn().get_variable_value("${OUTPUT_DIR}", os.getcwd())
+        except RobotNotRunningError:
+            output_dir = os.getcwd()
+        output = os.path.join(output_dir, source.stem + ".pdf")
+    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
+    shutil.copyfile(conversion.pdf, output)
+    robot_logger.info(f"Converted {source} to {output} ({conversion.page_count} page(s)).")
+    return str(output)
+
+
+@keyword
+def compare_print_job_ink_coverage(reference, candidate, tolerance: float = 0.005):
+    """Compares the cyan, magenta, yellow and black coverage of two print jobs, page by page.
+
+    Coverage is the share of the page area each colorant covers, measured
+    with Ghostscript's ``inkcov`` device. The keyword fails when a channel of
+    a page differs by more than ``tolerance`` (default ``0.005``), or when the
+    page counts differ, e.g. ``page 1: K 0.05938 → 0.05690`` for a removed logo.
+
+    Example:
+    | `Compare Print Job Ink Coverage`    reference.pcl    candidate.pcl    tolerance=0.001
+    """
+    reference_ink = ink_coverage(convert_print_job(_local(reference)))
+    candidate_ink = ink_coverage(convert_print_job(_local(candidate)))
+    robot_logger.info(f"Reference ink coverage: {reference_ink}\nCandidate ink coverage: {candidate_ink}")
+    differences = ink_differences(reference_ink, candidate_ink, float(tolerance))
+    if differences:
+        raise AssertionError("The ink coverage of the print jobs is different:\n" + "\n".join(differences))
+
+
+@keyword
+def print_job_should_be_monochrome(print_job, page: Optional[int] = None):
+    """Checks that a print job (or one page of it) prints without colour.
+
+    A page prints in colour when its rendered pixels contain colours other
+    than black, white and grey. The keyword fails naming every coloured page.
+
+    Example:
+    | `Print Job Should Be Monochrome`    statement.pcl
+    | `Print Job Should Be Monochrome`    statement.pcl    page=2
+    """
+    coloured = coloured_pages(_local(print_job), int(page) if page is not None else None)
+    if coloured:
+        raise AssertionError(f"{print_job} prints in colour on page(s) {', '.join(map(str, coloured))}.")
 
 
 def printTable(myDict, colList=None):

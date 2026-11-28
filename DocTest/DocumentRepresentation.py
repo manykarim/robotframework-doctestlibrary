@@ -22,7 +22,7 @@ import tempfile
 import shutil
 import subprocess
 import time
-from DocTest.PrintJobParsing import find_ghostscript, read_pcl_pages
+from DocTest.PrintJobParsing import find_ghostpcl, find_ghostscript, read_pcl_pages, renderer_version
 
 logger = logging.getLogger(__name__)
 
@@ -1034,6 +1034,53 @@ RENDER_ERROR_MARKERS = (
 )
 
 
+def run_print_job_renderer(args: List[str], renderer: str, source) -> str:
+    """Run Ghostscript/GhostPCL on a print job and return its output.
+
+    Fails loudly when the renderer cannot start, exits non-zero or reports an
+    interpreter error. Counting the produced pages is left to the caller.
+    """
+    tic = time.perf_counter()
+    try:
+        result = subprocess.run(args, capture_output=True)
+    except OSError as exc:
+        raise AssertionError(f"Rendering {source} failed: {renderer} could not be started: {exc}") from exc
+    logger.info("Rendered %s with %s %s in %.4f seconds",
+                source, renderer, renderer_version(args[0]), time.perf_counter() - tic)
+    output = (result.stdout + result.stderr).decode('latin-1', errors='replace').strip()
+    if result.returncode != 0:
+        code = result.returncode
+        shown = f"{code} (0x{code & 0xFFFFFFFF:08X})" if code > 255 or code < 0 else str(code)
+        raise AssertionError(
+            f"Rendering {source} with {renderer} failed with exit code {shown}. "
+            f"Renderer output: {output[-800:] or '(none)'}")
+    marker = next((m for m in RENDER_ERROR_MARKERS if m in output), None)
+    if marker is not None:
+        raise AssertionError(
+            f"Rendering {source} with {renderer} reported an interpreter error "
+            f"('{marker}'). Renderer output: {output[-800:]}")
+    return output
+
+
+def require_rendered_pages(count: int, renderer: str, source, output: str) -> None:
+    if count == 0:
+        raise AssertionError(
+            f"Rendering {source} with {renderer} produced no pages. "
+            f"Renderer output: {output[-800:] or '(none)'}")
+
+
+def structural_pcl_page_count(path: Path) -> Optional[int]:
+    """Pages the PCL command stream prints, or None when it cannot be told."""
+    try:
+        pages = read_pcl_pages(path.read_bytes())
+    except (OSError, ValueError) as exc:
+        logger.warning("Page count of %s could not be read from the PCL stream: %s", path, exc)
+        return None
+    if pages.overlay_macro:
+        return None
+    return pages.page_count
+
+
 class DocumentRepresentation:
     def __init__(
         self,
@@ -1272,31 +1319,9 @@ class DocumentRepresentation:
         try:
             output_filepath = os.path.join(output_image_directory, 'output-%d.png')
             args = [arg.replace('{OUTPUT}', output_filepath) for arg in args]
-            tic = time.perf_counter()
-            try:
-                result = subprocess.run(args, capture_output=True)
-            except OSError as exc:
-                raise AssertionError(
-                    f"Rendering {self.file_path} failed: {renderer} could not be started: {exc}") from exc
-            logger.info("Rendering %s with %s performed in %.4f seconds",
-                        self.file_path, renderer, time.perf_counter() - tic)
-            output = (result.stdout + result.stderr).decode('latin-1', errors='replace').strip()
-            if result.returncode != 0:
-                code = result.returncode
-                shown = f"{code} (0x{code & 0xFFFFFFFF:08X})" if code > 255 or code < 0 else str(code)
-                raise AssertionError(
-                    f"Rendering {self.file_path} with {renderer} failed with exit code {shown}. "
-                    f"Renderer output: {output[-800:] or '(none)'}")
-            marker = next((m for m in RENDER_ERROR_MARKERS if m in output), None)
-            if marker is not None:
-                raise AssertionError(
-                    f"Rendering {self.file_path} with {renderer} reported an interpreter error "
-                    f"('{marker}'). Renderer output: {output[-800:]}")
+            output = run_print_job_renderer(args, renderer, self.file_path)
             file_num = len([f for f in os.listdir(output_image_directory) if f.endswith('.png')])
-            if file_num == 0:
-                raise AssertionError(
-                    f"Rendering {self.file_path} with {renderer} produced no pages. "
-                    f"Renderer output: {output[-800:] or '(none)'}")
+            require_rendered_pages(file_num, renderer, self.file_path, output)
             images = []
             for index in range(file_num):
                 image_file = os.path.join(output_image_directory, f'output-{index + 1}.png')
@@ -1310,19 +1335,11 @@ class DocumentRepresentation:
             shutil.rmtree(output_image_directory, ignore_errors=True)
 
     def _structural_pcl_page_count(self) -> Optional[int]:
-        """Pages the PCL command stream prints, or None when it cannot be told."""
-        try:
-            pages = read_pcl_pages(self.file_path.read_bytes())
-        except (OSError, ValueError) as exc:
-            logger.warning("Page count of %s could not be read from the PCL stream: %s", self.file_path, exc)
-            return None
-        if pages.overlay_macro:
-            return None
-        return pages.page_count
+        return structural_pcl_page_count(self.file_path)
 
     def _load_pcl(self):
         try:
-            command = shutil.which('pcl6') or shutil.which('gpcl6win64') or shutil.which('gpcl6win32') or shutil.which('gpcl6')
+            command = find_ghostpcl()
         except (OSError, TypeError):
             command = None
         if not command:
