@@ -158,22 +158,38 @@ def _digest(path: Path) -> str:
 
 
 _TRAILER_ID = re.compile(rb"/ID\s*\[\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\]")
+_XMP_PACKET = re.compile(rb"<\?xpacket begin.*?<\?xpacket end[^>]*>", re.DOTALL)
+_XMP_TIME = re.compile(rb"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?")
+_XMP_UUID = re.compile(rb"uuid:([0-9A-Fa-f-]{36})")
+_PDF_DATE = re.compile(rb"/(CreationDate|ModDate)\s*\(D:([0-9Z+\-']+)\)")
 
 
-def _fix_document_id(pdf: Path, key: Tuple) -> None:
-    """Replace a random trailer /ID with one derived from the job and renderer.
+def _normalize_metadata(pdf: Path, key: Tuple) -> None:
+    """Make the run-specific metadata of a converted PDF deterministic.
 
-    Older renderers (GhostPCL 9.x) ignore ``-dOmitID``. The replacement has
-    the same length, so the cross-reference offsets stay valid.
+    Older renderers (GhostPCL 9.x) ignore ``-dOmitID``, ``-dOmitInfoDate`` and
+    ``-dOmitXMP``: they write a random trailer /ID, creation dates and an XMP
+    packet with times and UUIDs. These are replaced by values derived from
+    the job and renderer, each with the same length, so the stream lengths
+    and cross-reference offsets stay valid.
     """
     data = pdf.read_bytes()
-    seed = hashlib.sha256(repr(key).encode("utf-8")).hexdigest().upper().encode("ascii")
+    seed = hashlib.sha256(repr(key).encode("utf-8")).hexdigest().upper().encode("ascii") * 2
 
-    def same_length(match: "re.Match[bytes]") -> bytes:
+    def trailer_id(match: "re.Match[bytes]") -> bytes:
         first, second = match.group(1), match.group(2)
         return match.group(0).replace(first, seed[:len(first)], 1).replace(second, seed[:len(second)], 1)
 
-    fixed = _TRAILER_ID.sub(same_length, data)
+    def zero_digits(value: bytes) -> bytes:
+        return re.sub(rb"\d", b"0", value)
+
+    def xmp_packet(match: "re.Match[bytes]") -> bytes:
+        packet = _XMP_TIME.sub(lambda m: zero_digits(m.group(0)), match.group(0))
+        return _XMP_UUID.sub(lambda m: b"uuid:" + re.sub(rb"[0-9A-Fa-f]", b"0", m.group(1)), packet)
+
+    fixed = _TRAILER_ID.sub(trailer_id, data)
+    fixed = _XMP_PACKET.sub(xmp_packet, fixed)
+    fixed = _PDF_DATE.sub(lambda m: m.group(0).replace(m.group(2), zero_digits(m.group(2))), fixed)
     if fixed != data:
         pdf.write_bytes(fixed)
 
@@ -198,7 +214,7 @@ def convert_print_job(path, paper: str = "a4") -> Conversion:
     args[-1:-1] = _DETERMINISTIC_PDF
     output = run_print_job_renderer(args, renderer.name, source)
     if pdf.is_file():
-        _fix_document_id(pdf, (key[0], renderer.name, renderer.version, key[3]))
+        _normalize_metadata(pdf, (key[0], renderer.name, renderer.version, key[3]))
     page_count = 0
     if pdf.is_file() and pdf.stat().st_size:
         try:
@@ -320,7 +336,7 @@ def _type3_font(doc, xref: int, name: str) -> FontInfo:
             kind, value = doc.xref_get_key(xref, f"CharProcs/{glyph_name}")
         if kind == "xref":
             stream = doc.xref_stream(int(value.split()[0])) or b""
-            info.shapes[code] = "t3:" + hashlib.sha1(stream).hexdigest()
+            info.shapes[code] = "t3:" + hashlib.sha256(stream).hexdigest()
     return info
 
 
@@ -1093,7 +1109,7 @@ class PrintJobContent:
 
 
 def text_fingerprint(lines: Sequence[str]) -> str:
-    return hashlib.sha1("\n".join(normalize_lines(lines)).encode("utf-8")).hexdigest()
+    return hashlib.sha256("\n".join(normalize_lines(lines)).encode("utf-8")).hexdigest()
 
 
 def image_fingerprint(page) -> str:

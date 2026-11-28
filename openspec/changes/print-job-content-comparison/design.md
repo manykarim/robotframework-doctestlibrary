@@ -75,7 +75,7 @@ Text, glyph shapes, page images for OCR and fingerprints, and the monochrome che
 
 Converted content is cached in-process. The cache key is SHA-256 of the file + renderer path and version + paper default. It holds up to 16 entries, so `Get …` followed by `Compare …` on the same file converts it only once.
 
-GhostPCL 9.56.1 (the CI version) ignores `-dOmitID` and writes a random trailer `/ID`. The conversion replaces any trailer `/ID` with one of the same length derived from the job's hash, the renderer name and version and the paper size, so the PDF stays valid (offsets are unchanged) and reproducible on any machine with the same renderer version.
+GhostPCL 9.56.1 (the CI version) ignores `-dOmitID`, `-dOmitInfoDate` and `-dOmitXMP`: it writes a random trailer `/ID`, creation dates and an XMP packet with times and UUIDs. After conversion these are replaced by values of the same length (zeroed times, an ID derived from the job hash, renderer name and version and paper size), so stream lengths and offsets stay valid and the PDF is reproducible on any machine with the same renderer version.
 
 A job without pages converts to a blank one-page PDF; when the PCL command stream holds no pages, the conversion fails with the no-pages error instead.
 
@@ -93,7 +93,7 @@ Glyphs are read per page from `page.get_texttrace()`, in drawing order. Each gly
 
 The trace's Type3 boxes are degenerate, and computing them from the `d1` metrics failed in the corpus (font matrices such as `[12 0 0 12 0 0]` in TeX fonts, mirrored PCL glyphs). Ink boxes therefore come from MuPDF's accurate glyph bounding boxes (`rawdict` with `TEXT_ACCURATE_BBOXES`), matched to the trace by origin. A glyph whose box is empty draws nothing and is a space. Some converted fonts (GhostPCL's own PCL XL bitmap output) have no measurable boxes; see D3.
 
-The **shape id** of a Type3 glyph is SHA-1 of its CharProc stream. For a non-Type3 glyph it is `(font name, code)`. The glyph table (D4) is keyed by shape id.
+The **shape id** of a Type3 glyph is SHA-256 of its CharProc stream. For a non-Type3 glyph it is `(font name, code)`. The glyph table (D4) is keyed by shape id.
 
 Lines are built from the glyphs:
 - glyphs are grouped by baseline, within half the median glyph height;
@@ -179,7 +179,7 @@ Comparison:
 Each `PageContent` holds:
 - `number` (1-based) and `job`;
 - `lines`, `method`, `confidence`;
-- `text_fingerprint`: SHA-1 of the normalized text, without ignore patterns;
+- `text_fingerprint`: SHA-256 of the normalized text, without ignore patterns;
 - `image_fingerprint`: a 256-bit dHash (16 × 16) of the page rendered at 36 dpi in grey, as hex;
 - `ink`: `{c, m, y, k}`.
 

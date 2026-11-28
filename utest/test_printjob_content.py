@@ -4,6 +4,7 @@ import logging
 import os
 import struct
 import subprocess
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -106,10 +107,30 @@ def test_render_log_names_renderer_and_version(caplog):
     assert any("with GhostPCL " + version in r.getMessage() for r in caplog.records)
 
 
+def test_run_specific_metadata_is_normalized(tmp_path):
+    def pdf(stamp, uuid, file_id):
+        return (b"%PDF-1.7\n1 0 obj\n<< /CreationDate (D:" + stamp + b"Z00'00') /ModDate (D:" + stamp
+                + b"Z00'00') >>\nendobj\n2 0 obj\n<< /Length 120 >>\nstream\n<?xpacket begin='x'?>"
+                b"<xmp:CreateDate>2026-11-28T20:19:55Z</xmp:CreateDate><xmpMM:DocumentID>uuid:" + uuid
+                + b"</xmpMM:DocumentID><?xpacket end='w'?>\nendstream\nendobj\ntrailer\n<< /ID [<" + file_id
+                + b"><" + file_id + b">] >>\n%%EOF\n")
+
+    first, second = tmp_path / "a.pdf", tmp_path / "b.pdf"
+    first.write_bytes(pdf(b"20261128201955", b"1b9a8c2e-0000-11ef-8a2b-0242ac120002", b"247448A98C6BE65E"))
+    second.write_bytes(pdf(b"20261128201957", b"6f0e4d1a-0000-11ef-9c3d-0242ac120002", b"D49EE1E454CDD43B"))
+    sizes = (first.stat().st_size, second.stat().st_size)
+    for path in (first, second):
+        content_module._normalize_metadata(path, ("job", "GhostPCL", "9.56.1", "a4"))
+    assert first.read_bytes() == second.read_bytes()
+    assert (first.stat().st_size, second.stat().st_size) == sizes
+    assert b"2026" not in first.read_bytes()
+
+
 @needs_pcl
 def test_conversion_is_reproducible():
     first = Path(convert_print_job(sample("invoice.pcl")).pdf).read_bytes()
     content_module._conversions.clear()
+    time.sleep(1.1)   # renderers that ignore -dOmitInfoDate would write another time
     second = convert_print_job(sample("invoice.pcl"))
     assert Path(second.pdf).read_bytes() == first
     assert second.page_count == 1
