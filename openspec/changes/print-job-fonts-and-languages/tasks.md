@@ -68,4 +68,4 @@
 
 - [x] 5.1 Re-run the multilingual corpus, the Windows-driver set and the 92-job corpus with the implementation, not the prototype patches. The results must match or beat the prototype numbers in `design.md`.
 - [x] 5.2 Full unit and acceptance suites on Windows, then in the Linux CI image, one at a time.
-- [ ] 5.3 CI on the pull request.
+- [x] 5.3 CI on the pull request.
