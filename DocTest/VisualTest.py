@@ -16,7 +16,8 @@ from DocTest.DocumentRepresentation import DocumentRepresentation
 from DocTest.Downloader import download_file_from_url, is_url
 from DocTest.PrintJobContent import warn_on_renderer_mismatch
 from DocTest.ReferencePromotion import promote_candidate_to_reference
-from DocTest.ResultWriter import RESULT_LOG_PREFIX, ComparisonResultWriter
+from DocTest.ResultWriter import (RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled,
+                                  switch_is_on)
 from DocTest.config import DEFAULT_CONFIDENCE
 from DocTest.llm import LLMDependencyError, load_llm_settings
 from DocTest.TextNormalization import apply_character_replacements
@@ -52,6 +53,7 @@ def _grab_contours(cnts):
 from DocTest._llm_flags import (  # noqa: E402  (kept importable from this module)
     _as_bool,
     _coerce_label_value,
+    llm_payload,
     _decision_equals_flag,
 )
 
@@ -154,7 +156,7 @@ class VisualTest:
         document_page_cache_size: int = 2,
         verbose_movement_logging: bool = False,
         character_replacements: Optional[Dict[str, str]] = None,
-        result_json: bool = False,
+        result_json: Optional[bool] = None,
         **kwargs,
     ):
         """
@@ -182,7 +184,7 @@ class VisualTest:
         | ``document_page_cache_size`` | Maximum number of rendered pages to keep in memory per document when streaming. Default is ``2``. |
         | ``verbose_movement_logging`` | When ``True``, emit detailed warnings from movement detection helpers (template, ORB, SIFT). Disabled by default to reduce noise. |
         | ``character_replacements`` | Dict mapping characters to replacements, applied to text extraction results. Example: ``{'\u00A0': ' '}`` to normalize non-breaking spaces. |
-        | ``result_json`` | When ``True``, every comparison writes a machine-readable JSON sidecar to ``{OUTPUT_DIR}/doctest_results/`` and logs a ``DOCTEST_RESULT:`` message. Default is ``False``. |
+        | ``result_json`` | When ``True``, every comparison writes a machine-readable JSON sidecar to ``{OUTPUT_DIR}/doctest_results/`` and logs a ``DOCTEST_RESULT:`` message. When omitted, the Robot variable ``${DOCTEST_RESULT_JSON}`` decides when each comparison runs (off unless it is set to a true value). |
         | ``**kwargs`` | Everything else. |
 
 
@@ -222,7 +224,8 @@ class VisualTest:
         self.document_page_cache_size = max(1, int(document_page_cache_size))
         self.verbose_movement_logging = bool(verbose_movement_logging)
         self.character_replacements = self._parse_character_replacements(character_replacements)
-        self.result_json = bool(result_json)
+        # None: follow ${DOCTEST_RESULT_JSON} at comparison time
+        self.result_json = None if result_json is None else switch_is_on(result_json)
 
         output_dir, reference_run, pabot_index = self._read_robot_variables()
         self.output_directory = output_dir
@@ -230,6 +233,15 @@ class VisualTest:
         self.PABOTQUEUEINDEX = pabot_index
 
         self.screenshot_path = self.output_directory / self.screenshot_dir
+
+    def _emit_result(self, writer: ComparisonResultWriter, rel_path: str) -> None:
+        """Log the ``DOCTEST_RESULT:`` line, or hand the result to a calling
+        keyword that logs a single result for several attempts."""
+        origin = getattr(self, "_result_origin", None)
+        if origin is not None:
+            origin["written"].append((writer, rel_path))
+            return
+        robot_logger.info(f"{RESULT_LOG_PREFIX} {rel_path}")
 
     def _log_verbose_warning(self, message: str) -> None:
         """Emit movement-detection warnings only when verbose logging is enabled."""
@@ -254,7 +266,7 @@ class VisualTest:
         else:
             output_path = Path.cwd()
 
-        return output_path, bool(reference_run), pabot_index
+        return output_path, switch_is_on(reference_run), pabot_index
 
     def _parse_character_replacements(
         self, value: Optional[Any]
@@ -420,22 +432,26 @@ class VisualTest:
         # Reference promotion only targets local reference paths, never URLs
         reference_target = None if is_url(reference_image) else reference_image
 
+        reference_url, candidate_url = reference_image, candidate_image
         # Download files if URLs are provided
         if is_url(reference_image):
             reference_image = download_file_from_url(reference_image)
         if is_url(candidate_image):
             candidate_image = download_file_from_url(candidate_image)
 
+        origin = getattr(self, "_result_origin", None)
         result_writer = (
             ComparisonResultWriter(
                 self.output_directory,
-                keyword="Compare Images",
-                library="DocTest.VisualTest",
+                keyword=origin["keyword"] if origin else "Compare Images",
+                library=origin["library"] if origin else "DocTest.VisualTest",
                 pabot_index=self.PABOTQUEUEINDEX,
             )
-            if self.result_json
+            if result_json_enabled(self.result_json)
             else None
         )
+        if result_writer is not None:
+            result_writer.set_source_urls(reference_url, candidate_url)
 
         if (
             self.reference_run
@@ -457,7 +473,7 @@ class VisualTest:
                     notes=["Reference run: reference was created from the candidate."],
                     context=capture_context,
                 )
-                robot_logger.info(f"{RESULT_LOG_PREFIX} {rel_path}")
+                self._emit_result(result_writer, rel_path)
             return
 
         # Set DPI and threshold if provided
@@ -1147,12 +1163,7 @@ class VisualTest:
                     )
 
             if result_writer is not None:
-                llm_info = None
-                if llm_decision:
-                    llm_info = {
-                        "decision": str(_coerce_label_value(llm_decision.decision)),
-                        "reason": llm_decision.reason,
-                    }
+                llm_info = llm_payload(llm_decision)
                 rel_path = result_writer.write(
                     status="FAIL" if detected_differences else "PASS",
                     reference={
@@ -1187,7 +1198,7 @@ class VisualTest:
                     name=comparison_label,
                     context=capture_context,
                 )
-                robot_logger.info(f"{RESULT_LOG_PREFIX} {rel_path}")
+                self._emit_result(result_writer, rel_path)
 
             if detected_differences:
                 # Report EVERY difference before failing. Raising inside this
@@ -2061,13 +2072,13 @@ class VisualTest:
         """Set whether comparisons write machine-readable JSON sidecar results.
 
         | =Arguments= | =Description= |
-        | ``result_json`` | When ``True``, every comparison writes a JSON sidecar to ``{OUTPUT_DIR}/doctest_results/`` and logs a ``DOCTEST_RESULT:`` message. |
+        | ``result_json`` | When ``True``, every comparison writes a JSON sidecar to ``{OUTPUT_DIR}/doctest_results/`` and logs a ``DOCTEST_RESULT:`` message. An explicit value wins over ``${DOCTEST_RESULT_JSON}``. |
 
         Examples:
         | `Set Result Json`    ${True}
         | `Compare Images`    reference.png    candidate.png
         """
-        self.result_json = bool(result_json)
+        self.result_json = switch_is_on(result_json)
 
     @keyword
     def get_barcodes(

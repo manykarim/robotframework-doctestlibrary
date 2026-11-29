@@ -217,7 +217,8 @@ def _make_lib(tmp_path, adapter, retry_timeout="1s", retry_interval="50ms"):
         retry_interval=retry_interval,
     )
     lib._adapter = adapter
-    lib._robot_variable = lambda variable, default: str(tmp_path)
+    lib._robot_variable = lambda variable, default: (
+        str(tmp_path) if variable in ("${EXECDIR}", "${OUTPUT_DIR}") else default)
     return lib
 
 
@@ -364,6 +365,13 @@ def _sidecars(directory):
     return [f for f in results.glob("*.json") if f.name != "run.json"]
 
 
+def _comparison_sidecars(directory):
+    """Sidecars of comparisons, without the ones recording a baseline event."""
+    import json as jsonlib
+    return [f for f in _sidecars(directory)
+            if "baseline" not in (jsonlib.loads(f.read_text()).get("context") or {})]
+
+
 def test_context_and_label_written_to_sidecar(tmp_path, monkeypatch):
     import json
     monkeypatch.chdir(tmp_path)
@@ -372,9 +380,10 @@ def test_context_and_label_written_to_sidecar(tmp_path, monkeypatch):
     adapter = FakeAdapter(tmp_path, ["same", "same"], context=context)
     lib = _make_lib(tmp_path, adapter)
     lib.result_json = True
-    lib.compare_page_to_baseline("home")   # create (no sidecar)
-    lib.compare_page_to_baseline("home")   # compare → sidecar
-    sidecars = _sidecars(tmp_path)
+    lib.compare_page_to_baseline("home")   # create → baseline sidecar
+    lib.compare_page_to_baseline("home")   # compare → comparison sidecar
+    assert len(_sidecars(tmp_path)) == 2
+    sidecars = _comparison_sidecars(tmp_path)
     assert len(sidecars) == 1
     data = json.loads(sidecars[0].read_text())
     assert data["context"]["browser"] == "chromium"
@@ -401,7 +410,7 @@ def test_split_baselines_label_qualifies_identity(tmp_path, monkeypatch):
     lib.split_baselines_by = ["browser"]
     lib.compare_page_to_baseline("home")
     lib.compare_page_to_baseline("home")
-    data = json.loads(_sidecars(tmp_path)[0].read_text())
+    data = json.loads(_comparison_sidecars(tmp_path)[0].read_text())
     assert data["name"] == "firefox/home"
 
 
@@ -502,7 +511,7 @@ def test_dom_verdict_recorded_in_sidecar_context(tmp_path, monkeypatch):
     lib.compare_page_to_baseline("home")
     lib.compare_page_to_baseline("home")  # visual pass, DOM changed
     import json as jsonlib
-    sidecar = jsonlib.loads(_sidecars(tmp_path)[0].read_text())
+    sidecar = jsonlib.loads(_comparison_sidecars(tmp_path)[0].read_text())
     assert sidecar["context"]["dom_analysis"]["verdict"] == "changed"
     assert sidecar["context"]["dom_analysis"]["changes"]
 
@@ -651,3 +660,165 @@ def test_web_keywords_have_libdoc_documentation_with_examples():
         text = documented[name]
         assert len(text) > 100, f"{name}: documentation too thin"
         assert "| `" in text, f"{name}: no example row in documentation"
+
+
+# -- one result per call, baseline policy, capture DOM snapshot -------------
+
+def _logged_results(monkeypatch):
+    import DocTest.VisualTest as visual_module
+    import DocTest.WebVisualTest as web_module
+    logged = []
+
+    def record(message, *args, **kwargs):
+        if str(message).startswith("DOCTEST_RESULT:"):
+            logged.append(str(message))
+
+    monkeypatch.setattr(web_module.robot_logger, "info", record)
+    monkeypatch.setattr(visual_module.robot_logger, "info", record)
+    return logged
+
+
+def _load(path):
+    import json as jsonlib
+    return jsonlib.loads(path.read_text())
+
+
+def test_pass_on_third_attempt_leaves_one_result(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    lib = _make_lib(tmp_path, FakeAdapter(tmp_path, ["same", "diff", "diff", "same"]), retry_timeout="5s")
+    lib.compare_page_to_baseline("home")          # creates the baseline
+    for sidecar in _sidecars(tmp_path):
+        sidecar.unlink()
+    lib.result_json = True
+    logged = _logged_results(monkeypatch)
+    lib.compare_page_to_baseline("home")
+    sidecars = _sidecars(tmp_path)
+    assert len(sidecars) == 1 and len(logged) == 1
+    data = _load(sidecars[0])
+    assert data["status"] == "PASS" and data["context"]["attempts"] == 3
+    assert data["keyword"] == "Compare Page To Baseline" and data["library"] == "DocTest.WebVisualTest"
+    assert logged[0].endswith(f"{sidecars[0].name}")
+    image_dirs = [d for d in (tmp_path / "doctest_results").iterdir() if d.is_dir()]
+    assert len(image_dirs) == 1 and image_dirs[0].name == sidecars[0].stem
+
+
+def test_final_failure_leaves_one_fail_result(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    lib = _make_lib(tmp_path, FakeAdapter(tmp_path, ["same", "diff"]), retry_timeout="300ms")
+    lib.compare_page_to_baseline("home")
+    lib.result_json = True
+    logged = _logged_results(monkeypatch)
+    with pytest.raises(AssertionError):
+        lib.compare_page_to_baseline("home")
+    results = _comparison_sidecars(tmp_path)
+    assert len(results) == 1 and len(logged) == 1
+    data = _load(results[0])
+    assert data["status"] == "FAIL" and data["context"]["attempts"] >= 2
+
+
+def test_rendering_only_accept_leaves_one_result(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    adapter = DomAdapter(tmp_path, ["same", "diff"], [DOM_A])
+    lib = _make_lib(tmp_path, adapter, retry_timeout="200ms")
+    lib.dom_analysis = True
+    lib.accept_rendering_only = True
+    lib.compare_page_to_baseline("home")
+    lib.result_json = True
+    logged = _logged_results(monkeypatch)
+    lib.compare_page_to_baseline("home")          # passes: DOM identical
+    results = _comparison_sidecars(tmp_path)
+    assert len(results) == 1 and len(logged) == 1
+    assert _load(results[0])["status"] == "FAIL"
+
+
+def test_element_result_names_its_keyword(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    lib = _make_lib(tmp_path, FakeAdapter(tmp_path, ["same", "same"]))
+    lib.result_json = True
+    lib.compare_element_to_baseline("id=box", "box")
+    lib.compare_element_to_baseline("id=box", "box")
+    data = _load(_comparison_sidecars(tmp_path)[0])
+    assert data["keyword"] == "Compare Element To Baseline" and data["library"] == "DocTest.WebVisualTest"
+
+
+def test_created_baseline_writes_pass_result(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    lib = _make_lib(tmp_path, FakeAdapter(tmp_path, ["same"]))
+    lib.result_json = True
+    lib.compare_page_to_baseline("home")
+    data = _load(_sidecars(tmp_path)[0])
+    assert data["status"] == "PASS" and data["context"]["baseline"] == "created"
+    page = data["pages"][0]
+    assert set(page["images"]) == {"candidate", "thumb"} and page["diff_regions"] == []
+    assert data["reference"]["path"].endswith("home.png") and data["candidate"]["format"] == "image"
+
+
+@pytest.mark.parametrize("where", ["import", "call", "variable"])
+def test_fail_policy_stores_nothing(tmp_path, monkeypatch, where):
+    monkeypatch.chdir(tmp_path)
+    lib = _make_lib(tmp_path, FakeAdapter(tmp_path, ["same"]))
+    lib.result_json = True
+    kwargs = {}
+    if where == "import":
+        lib.on_missing_baseline = WebVisualTest._missing_baseline_policy("FAIL")
+    elif where == "call":
+        kwargs["on_missing_baseline"] = "fail"
+    else:
+        lib._robot_variable = lambda variable, default: (
+            "Fail" if variable == "${DOCTEST_ON_MISSING_BASELINE}"
+            else str(tmp_path) if variable in ("${EXECDIR}", "${OUTPUT_DIR}") else default)
+    with pytest.raises(AssertionError, match="does not exist: .*hompage.png"):
+        lib.compare_page_to_baseline("hompage", **kwargs)
+    assert not (tmp_path / "baselines").exists() or not list((tmp_path / "baselines").iterdir())
+    data = _load(_sidecars(tmp_path)[0])
+    assert data["status"] == "FAIL" and data["context"]["baseline"] == "missing"
+    assert data["reference"]["path"].endswith("hompage.png") and "format" not in data["reference"]
+
+
+def test_call_policy_overrides_import(tmp_path):
+    lib = _make_lib(tmp_path, FakeAdapter(tmp_path, ["same"]))
+    lib.on_missing_baseline = "fail"
+    lib.compare_page_to_baseline("home", on_missing_baseline="create")
+    assert (tmp_path / "baselines" / "home.png").exists()
+
+
+def test_unknown_policy_rejected_at_import(tmp_path):
+    with pytest.raises(ValueError, match="create, fail"):
+        WebVisualTest(baseline_directory=str(tmp_path), on_missing_baseline="skip")
+
+
+def test_unknown_policy_variable_rejected_at_first_keyword(tmp_path):
+    lib = _make_lib(tmp_path, FakeAdapter(tmp_path, ["same"]))
+    lib._robot_variable = lambda variable, default: (
+        "false" if variable == "${DOCTEST_ON_MISSING_BASELINE}"
+        else str(tmp_path) if variable in ("${EXECDIR}", "${OUTPUT_DIR}") else default)
+    with pytest.raises(ValueError, match="create, fail"):
+        lib.compare_page_to_baseline("home")
+
+
+def test_reference_run_creates_missing_baseline_under_fail_policy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    lib = _make_lib(tmp_path, FakeAdapter(tmp_path, ["same", "diff"]))
+    lib.on_missing_baseline = "fail"
+    lib.reference_run = True
+    lib.result_json = True
+    lib.compare_page_to_baseline("home")
+    assert (tmp_path / "baselines" / "home.png").exists()
+    lib.compare_page_to_baseline("home")
+    events = sorted(_load(p)["context"]["baseline"] for p in _sidecars(tmp_path))
+    assert events == ["created", "updated"]
+
+
+def test_capture_dom_snapshot_recorded(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    adapter = DomAdapter(tmp_path, ["same", "diff"], [DOM_A, DOM_B])
+    lib = _make_lib(tmp_path, adapter, retry_timeout="0")
+    lib.dom_analysis = True
+    lib.result_json = True
+    lib.compare_page_to_baseline("home")
+    with pytest.raises(AssertionError):
+        lib.compare_page_to_baseline("home")
+    data = _load(_comparison_sidecars(tmp_path)[0])
+    snapshot = tmp_path / data["context"]["dom_snapshot"]
+    assert not Path(data["context"]["dom_snapshot"]).is_absolute()
+    assert snapshot.is_file() and snapshot.read_text() == DOM_B

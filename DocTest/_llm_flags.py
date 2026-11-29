@@ -5,7 +5,7 @@ VisualTest and PdfTest. The originals remain importable from those modules
 for backwards compatibility.
 """
 
-from typing import Any
+from typing import Any, Dict, Optional
 
 
 def _as_bool(value, default=False):
@@ -25,6 +25,18 @@ def _as_bool(value, default=False):
 def _coerce_label_value(label: Any) -> str:
     value = getattr(label, "value", label)
     return str(value)
+
+
+def llm_payload(decision: Any) -> Optional[Dict[str, Any]]:
+    """The sidecar ``llm`` object for an LLM decision, or None without one."""
+    if not decision:
+        return None
+    return {
+        "decision": _coerce_label_value(decision.decision),
+        "reason": getattr(decision, "reason", None),
+        "confidence": getattr(decision, "confidence", None),
+        "notes": getattr(decision, "notes", None),
+    }
 
 
 def _decision_equals_flag(label: Any, enum_cls: Any) -> bool:

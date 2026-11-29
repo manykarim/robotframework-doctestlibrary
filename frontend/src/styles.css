@@ -134,6 +134,9 @@ table.grid tr.clickable:hover { background: var(--accent-soft); cursor: pointer;
 .badge.accepted { background: var(--accent-soft); color: var(--accent-soft-text); }
 .badge.rejected { background: var(--violet-soft); color: var(--violet-soft-text); }
 .badge.degraded { background: var(--warn-soft); color: var(--warn-soft-text); }
+.badge.baseline, .badge.assessment { background: var(--accent-soft); color: var(--accent-soft-text); margin-left: 4px; }
+.badge.baseline.missing { background: var(--warn-soft); color: var(--warn-soft-text); }
+.assessment-changes { margin: 6px 0 0 18px; font-size: 12px; }
 .thumb { max-height: 60px; max-width: 120px; border: 1px solid var(--border-strong); background: var(--paper); }
 .toolbar { display: flex; gap: 8px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
 button {

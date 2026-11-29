@@ -241,7 +241,8 @@ Checkout Page Looks Right
 - **Baselines managed for you**: first run stores the capture as
   `visual_baselines/checkout.png` (passes with a warning); later runs compare
   against it. Update via `--variable REFERENCE_RUN:True` or by accepting in the
-  review dashboard.
+  review dashboard. In CI, `on_missing_baseline=fail` makes a missing baseline
+  fail instead, so a mistyped name never passes.
 - **Flake resistance**: failing comparisons recapture and recompare until
   `retry_timeout` (default 3s) expires; Browser captures disable animations and
   normalize device pixel ratio (`scale=css`).
@@ -274,6 +275,14 @@ Run your suites with the machine-readable sidecar enabled so the dashboard gets 
 *** Settings ***
 Library    DocTest.VisualTest    result_json=true    take_screenshots=true    screenshot_format=png
 ```
+
+Or switch sidecars on for every DocTest library of a run, including the print-job keywords, from the command line:
+
+```bash
+robot --variable DOCTEST_RESULT_JSON:True tests/
+```
+
+An explicit `result_json` on a library import still wins, also when it is false.
 
 See the full guide in [docs/dashboard.md](./docs/dashboard.md) for the review workflow, mask editor usage, team mode, and the API.
 
@@ -371,7 +380,7 @@ The companion **doctest-dashboard** ships a visual mask editor with live preview
 
 ##### Machine-readable results for review tooling
 
-Enable `result_json=true` on `DocTest.VisualTest` / `DocTest.PdfTest` to write a JSON sidecar per comparison into `{OUTPUT_DIR}/doctest_results/` (statuses, SSIM scores, diff regions, resolved masks, per-page renderings). The dashboard — and any other tooling — ingests these for review, accept/reject baseline management, and mask maintenance:
+Enable `result_json=true` on `DocTest.VisualTest` / `DocTest.PdfTest` / `DocTest.WebVisualTest`, or set `${DOCTEST_RESULT_JSON}` to true for all DocTest libraries, to write a JSON sidecar per comparison into `{OUTPUT_DIR}/doctest_results/` (statuses, SSIM scores, diff regions, resolved masks, per-page renderings). The dashboard — and any other tooling — ingests these for review, accept/reject baseline management, and mask maintenance:
 
 ```RobotFramework
 *** Settings ***
@@ -693,6 +702,8 @@ PCL jobs that do not set their own page size are rendered on A4; use `printing_p
 Values that change on every run of the same job are ignored by default: the DSC comments `CreationDate`, `Title`, `For`, `Routing`, `Invocation` and the PJL values `NAME`, `JOBNAME`, `USERNAME`, `USERID`, `HOSTID`, `HOSTNAME`, `LHOSTID`, `LHOSTJOBID`, `UPN`, `DATE`, `TIME`.
 Use `ignore_properties` to ignore more.
 Page counts of PostScript jobs without `%%Page` comments are determined with Ghostscript.
+
+With `${DOCTEST_RESULT_JSON}` set to true, `Compare Print Jobs`, `Compare Print Job Tickets`, `Compare Print Job Text` and `Compare Print Job Ink Coverage` write a result sidecar for the review dashboard. Its findings are grouped per page, and each document records its detected format (`pcl5`, `pclxl`, `ps`, `pdf`).
 
 ```RobotFramework
 *** Settings ***

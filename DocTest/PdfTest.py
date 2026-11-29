@@ -13,7 +13,7 @@ from DocTest.config import DEFAULT_DPI
 from DocTest.DocumentRepresentation import DocumentRepresentation
 from DocTest.Downloader import is_url, download_file_from_url
 from DocTest.ReferencePromotion import promote_candidate_to_reference
-from DocTest.ResultWriter import RESULT_LOG_PREFIX, ComparisonResultWriter
+from DocTest.ResultWriter import RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled, switch_is_on
 from DocTest.PdfStructureComparator import (
     StructureTolerance,
     compare_document_structures,
@@ -44,6 +44,7 @@ _PDF_LLM_RUNTIME: Optional[Tuple[Any, Any, Any]] = None
 from DocTest._llm_flags import (  # noqa: E402  (kept importable from this module)
     _as_bool,
     _coerce_label_value,
+    llm_payload,
     _decision_equals_flag,
 )
 
@@ -89,18 +90,20 @@ class PdfTest(object):
 
     | =Argument= | =Description= |
     | ``character_replacements`` | Dict mapping characters to replacements, applied to all text extraction/comparison. Example: ``{'\u00A0': ' '}`` to normalize non-breaking spaces. |
+    | ``result_json`` | When ``True``, every comparison writes a JSON sidecar to ``{OUTPUT_DIR}/doctest_results/``. When omitted, the Robot variable ``${DOCTEST_RESULT_JSON}`` decides when each comparison runs (off unless it is set to a true value). |
     """
 
     def __init__(
         self,
         character_replacements: Optional[Dict[str, str]] = None,
-        result_json: bool = False,
+        result_json: Optional[bool] = None,
         **kwargs,
     ):
         pymupdf.TOOLS.set_aa_level(0)
         self.character_replacements = self._parse_character_replacements(character_replacements)
         self.reference_run = self._read_reference_run_variable()
-        self.result_json = bool(result_json)
+        # None: follow ${DOCTEST_RESULT_JSON} at comparison time
+        self.result_json = None if result_json is None else switch_is_on(result_json)
         self.output_directory, self.pabot_index = self._read_output_variables()
 
     @staticmethod
@@ -108,7 +111,7 @@ class PdfTest(object):
         try:
             from robot.libraries.BuiltIn import BuiltIn
 
-            return bool(BuiltIn().get_variable_value("${REFERENCE_RUN}", False))
+            return switch_is_on(BuiltIn().get_variable_value("${REFERENCE_RUN}", False))
         except Exception:
             return False
 
@@ -131,7 +134,7 @@ class PdfTest(object):
         | =Arguments= | =Description= |
         | ``result_json`` | When ``True``, every comparison writes a JSON sidecar to ``{OUTPUT_DIR}/doctest_results/`` and logs a ``DOCTEST_RESULT:`` message. |
         """
-        self.result_json = bool(result_json)
+        self.result_json = switch_is_on(result_json)
 
     @keyword
     def set_reference_run(self, reference_run: bool):
@@ -356,6 +359,7 @@ class PdfTest(object):
         # Reference promotion only targets local reference paths, never URLs
         reference_target = None if is_url(reference_document) else reference_document
 
+        reference_url, candidate_url = reference_document, candidate_document
         reference_document = self._ensure_local_document(reference_document)
         candidate_document = self._ensure_local_document(candidate_document)
 
@@ -366,9 +370,11 @@ class PdfTest(object):
                 library="DocTest.PdfTest",
                 pabot_index=self.pabot_index,
             )
-            if self.result_json
+            if result_json_enabled(self.result_json)
             else None
         )
+        if result_writer is not None:
+            result_writer.set_source_urls(reference_url, candidate_url)
 
         if (
             self.reference_run
@@ -627,6 +633,7 @@ class PdfTest(object):
                     ["Reference run: candidate saved as new reference."] if promoted else None
                 ),
                 name=comparison_label,
+                llm=llm_payload(llm_decision),
             )
             if differences_detected and not promoted:
                 raise AssertionError('The compared PDF Document Data is different.')
@@ -1243,6 +1250,7 @@ class PdfTest(object):
         candidate_pages: Optional[int] = None,
         notes: Optional[List[str]] = None,
         name: Optional[str] = None,
+        llm: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Write the comparison sidecar for a PDF comparison, if enabled.
 
@@ -1266,6 +1274,7 @@ class PdfTest(object):
             notes=all_notes,
             facets=differences,
             name=name,
+            llm=llm,
         )
         robot_logger.info(f"{RESULT_LOG_PREFIX} {rel_path}")
 

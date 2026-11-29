@@ -21,7 +21,23 @@ export interface TestRow {
   degraded: number;
   review_state: string;
   thumbnail: string | null;
+  rendering_only?: number;
+  dom_verdict?: string | null;
+  llm_decision?: string | null;
+  baseline_event?: string | null;
 }
+
+/** Selectable for accept: an unresolved failure, or a rendering-only pass not yet accepted. */
+export const acceptable = (row: TestRow) =>
+  !row.degraded &&
+  ((row.status === "FAIL" && row.review_state === "unresolved") ||
+    (!!row.rendering_only && row.review_state !== "accepted"));
+
+export const BASELINE_LABELS: Record<string, string> = {
+  created: "New baseline",
+  updated: "Updated baseline",
+  missing: "Missing baseline",
+};
 
 export interface Region {
   x: number;
@@ -55,6 +71,9 @@ export interface ComparisonDetail {
   sidecar_json: any;
   images: string[];
   pages: Page[];
+  rendering_only?: number;
+  recompare_allowed?: boolean;
+  recompare_refusal?: string | null;
 }
 
 export interface MaskEntry {

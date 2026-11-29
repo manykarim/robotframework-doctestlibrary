@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useState } from "react";
-import { api, BatchResult, DiffGroup, Run, TestRow, assetUrl } from "./api";
+import { acceptable, api, BASELINE_LABELS, BatchResult, DiffGroup, Run, TestRow, assetUrl } from "./api";
 import { ComparisonView } from "./ComparisonView";
 
 // konva stays out of the initial bundle: the editor loads on demand
@@ -364,12 +364,37 @@ function RunList() {
   );
 }
 
+/** Assessment and baseline-event badges of a grid row. */
+function RowBadges({ row }: { row: TestRow }) {
+  const id = row.comparison_id;
+  return (
+    <>
+      {row.baseline_event && (
+        <span className={`badge baseline ${row.baseline_event}`} data-testid={`badge-baseline-${id}`}>
+          {BASELINE_LABELS[row.baseline_event] ?? row.baseline_event}
+        </span>
+      )}
+      {!!row.rendering_only && (
+        <span className="badge assessment" data-testid={`badge-rendering-only-${id}`}>rendering-only</span>
+      )}
+      {row.dom_verdict === "identical" && (
+        <span className="badge assessment" data-testid={`badge-dom-identical-${id}`}>DOM identical</span>
+      )}
+      {row.llm_decision === "approve" && (
+        <span className="badge assessment" data-testid={`badge-llm-approve-${id}`}>LLM approved</span>
+      )}
+    </>
+  );
+}
+
 function RunDetail({ runId }: { runId: number }) {
   const [rows, setRows] = useState<TestRow[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [statusFilter, setStatusFilter] = useState("");
   const [stateFilter, setStateFilter] = useState("");
+  const [assessmentFilter, setAssessmentFilter] = useState("");
+  const [baselineFilter, setBaselineFilter] = useState("");
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [confirm, setConfirm] = useState<{ ids: number[] | "run"; count: number } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -382,6 +407,8 @@ function RunDetail({ runId }: { runId: number }) {
     const params = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(offset) });
     if (statusFilter) params.set("status", statusFilter);
     if (stateFilter) params.set("review_state", stateFilter);
+    if (assessmentFilter) params.set("assessment", assessmentFilter);
+    if (baselineFilter) params.set("baseline", baselineFilter);
     api
       .tests(runId, `?${params.toString()}`)
       .then((page) => {
@@ -393,7 +420,7 @@ function RunDetail({ runId }: { runId: number }) {
         setTotal(0);
       });
   };
-  useEffect(load, [runId, statusFilter, stateFilter, offset]);
+  useEffect(load, [runId, statusFilter, stateFilter, assessmentFilter, baselineFilter, offset]);
 
   const loadGroups = () =>
     api
@@ -409,9 +436,7 @@ function RunDetail({ runId }: { runId: number }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode, runId]);
 
-  const eligible = rows.filter(
-    (r) => r.status === "FAIL" && r.review_state === "unresolved" && !r.degraded,
-  );
+  const eligible = rows.filter(acceptable);
   const toggle = (id: number) =>
     setSelected((current) => {
       const next = new Set(current);
@@ -488,9 +513,36 @@ function RunDetail({ runId }: { runId: number }) {
           <option value="rejected">rejected</option>
           <option value="passed">passed</option>
         </select>
+        <select
+          data-testid="assessment-filter"
+          value={assessmentFilter}
+          onChange={(e) => {
+            setOffset(0);
+            setAssessmentFilter(e.target.value);
+          }}
+        >
+          <option value="">All assessments</option>
+          <option value="rendering_only">Rendering-only</option>
+          <option value="dom_identical">DOM identical</option>
+          <option value="llm_approve">LLM approved</option>
+        </select>
+        <select
+          data-testid="baseline-filter"
+          value={baselineFilter}
+          onChange={(e) => {
+            setOffset(0);
+            setBaselineFilter(e.target.value);
+          }}
+        >
+          <option value="">All results</option>
+          <option value="any">Any baseline event</option>
+          <option value="created">New baseline</option>
+          <option value="updated">Updated baseline</option>
+          <option value="missing">Missing baseline</option>
+        </select>
         <button
           data-testid="accept-run"
-          disabled={!rows.some((r) => r.review_state === "unresolved")}
+          disabled={!rows.some(acceptable)}
           onClick={() => setConfirm({ ids: "run", count: -1 })}
         >
           Accept all unresolved in run
@@ -510,7 +562,7 @@ function RunDetail({ runId }: { runId: number }) {
         <div className="pane confirm-bar" data-testid="confirm-batch">
           <span>
             {confirm.ids === "run"
-              ? "Promote the candidates of ALL unresolved failed comparisons in this run to new baselines?"
+              ? "Promote the candidates of ALL unresolved failed and rendering-only comparisons in this run to new baselines?"
               : `Promote ${confirm.count} candidate file(s) to new baselines?`}{" "}
             Multi-page PDFs are promoted as whole documents; every promotion is audited.
           </span>
@@ -613,7 +665,7 @@ function RunDetail({ runId }: { runId: number }) {
                 <input
                   type="checkbox"
                   data-testid={`select-${row.comparison_id}`}
-                  disabled={row.status !== "FAIL" || row.review_state !== "unresolved" || !!row.degraded}
+                  disabled={!acceptable(row)}
                   checked={selected.has(row.comparison_id)}
                   onChange={() => toggle(row.comparison_id)}
                 />
@@ -624,6 +676,7 @@ function RunDetail({ runId }: { runId: number }) {
               <td>
                 <span className={`badge ${row.status}`}>{row.status}</span>{" "}
                 {row.degraded ? <span className="badge degraded">degraded</span> : null}
+                <RowBadges row={row} />
               </td>
               <td>
                 <span className={`badge ${row.review_state}`}>{row.review_state}</span>
