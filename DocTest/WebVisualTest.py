@@ -19,6 +19,7 @@ from robot.api.deco import keyword
 from robot.api import logger as robot_logger
 from robot.utils import timestr_to_secs
 
+from DocTest.ResultWriter import RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled
 from DocTest.VisualTest import VisualTest
 from DocTest.WebCapture import ElementRect, WebCaptureAdapter, detect_adapter
 
@@ -29,6 +30,9 @@ RETRY_TIMEOUT_DEFAULT = "3s"
 RETRY_INTERVAL_DEFAULT = "500ms"
 CAPTURE_SUBDIR = "doctest_web"
 SPLIT_KEYS_ALLOWED = ("browser", "viewport")
+MISSING_BASELINE_POLICIES = ("create", "fail")
+MISSING_BASELINE_VARIABLE = "${DOCTEST_ON_MISSING_BASELINE}"
+LIBRARY_NAME = "DocTest.WebVisualTest"
 
 _NAME_SANITIZER = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -99,6 +103,7 @@ class WebVisualTest(VisualTest):
         split_baselines_by: Optional[str] = None,
         dom_analysis: bool = False,
         accept_rendering_only: bool = False,
+        on_missing_baseline: Optional[str] = None,
         **kwargs,
     ):
         """
@@ -110,9 +115,11 @@ class WebVisualTest(VisualTest):
         | ``split_baselines_by`` | Comma-separated configuration keys (``browser``, ``viewport``) that become baseline path segments — each configuration gets its own baseline, e.g. ``visual_baselines/chromium/1280x720/home.png``. |
         | ``dom_analysis`` | Store a semantic DOM snapshot beside each baseline and record whether the DOM changed (``identical``/``changed``/``missing-baseline``) in the sidecar on every comparison. Overridable per keyword call. |
         | ``accept_rendering_only`` | With ``dom_analysis``: pass failing visual comparisons whose DOM is unchanged (pure rendering differences) with a warning; the failure stays in the sidecar for dashboard review. Overridable per keyword call. |
+        | ``on_missing_baseline`` | What a missing baseline does: ``create`` stores the capture as the new baseline and passes with a warning, ``fail`` fails the keyword and stores nothing (accept the result in the dashboard, or run with ``${REFERENCE_RUN}``, to create it). Without it, ``${DOCTEST_ON_MISSING_BASELINE}`` decides, then ``create``. Overridable per keyword call. |
 
         All further arguments are passed to `VisualTest` (threshold, ocr_engine,
-        result_json, …).
+        result_json, …). Without ``result_json``, the Robot variable
+        ``${DOCTEST_RESULT_JSON}`` decides whether comparisons write sidecars.
         """
         super().__init__(**kwargs)
         self.baseline_directory = baseline_directory
@@ -124,6 +131,9 @@ class WebVisualTest(VisualTest):
         ]
         self.dom_analysis = dom_analysis
         self.accept_rendering_only = accept_rendering_only
+        self.on_missing_baseline = (
+            None if on_missing_baseline is None else self._missing_baseline_policy(on_missing_baseline)
+        )
         unknown = [k for k in self.split_baselines_by if k not in SPLIT_KEYS_ALLOWED]
         if unknown:
             raise ValueError(
@@ -143,14 +153,17 @@ class WebVisualTest(VisualTest):
         SeleniumLibrary supports viewport captures only (``full_page=False``).
 
         If the baseline does not exist yet, the capture becomes the baseline and
-        the keyword passes with a warning. When ``${REFERENCE_RUN}`` is truthy the
-        capture overwrites the baseline. On failure the page is recaptured and
-        recompared until ``retry_timeout`` expires.
+        the keyword passes with a warning, or the keyword fails with
+        ``on_missing_baseline=fail``. When ``${REFERENCE_RUN}`` is truthy the
+        capture overwrites or creates the baseline. On failure the page is
+        recaptured and recompared until ``retry_timeout`` expires; with sidecars
+        enabled only the final attempt's result is kept and logged.
 
         | =Arguments= | =Description= |
         | ``name`` | Baseline name → ``{baseline_directory}/{name}.png``. |
         | ``full_page`` | Capture the full scrollable page instead of the viewport. Default ``True`` (Browser Library only). |
         | ``ignore_elements`` | Locator(s) whose live bounding boxes are ignored: a single locator, a ``;``-separated string, or a list. Masks are applied at comparison time — baselines stay clean. |
+        | ``on_missing_baseline`` | ``create`` or ``fail``; overrides the library setting for this call. |
         | ``**kwargs`` | Any `Compare Images` option (``placeholder_file``, ``mask``, ``threshold``, ``move_tolerance``, …). |
 
         Examples:
@@ -163,6 +176,7 @@ class WebVisualTest(VisualTest):
             name,
             lambda path: adapter.capture_page(path, full_page=full_page),
             kwargs,
+            keyword_name="Compare Page To Baseline",
         )
 
     @keyword
@@ -187,6 +201,7 @@ class WebVisualTest(VisualTest):
             lambda path: adapter.capture_element(path, locator),
             kwargs,
             origin_locator=locator,
+            keyword_name="Compare Element To Baseline",
         )
 
     @keyword
@@ -219,6 +234,73 @@ class WebVisualTest(VisualTest):
         capture_dir = base / CAPTURE_SUBDIR
         capture_dir.mkdir(parents=True, exist_ok=True)
         return capture_dir
+
+    @staticmethod
+    def _missing_baseline_policy(value) -> str:
+        policy = str(value).strip().lower()
+        if policy not in MISSING_BASELINE_POLICIES:
+            raise ValueError(
+                f"on_missing_baseline must be one of {', '.join(MISSING_BASELINE_POLICIES)} — got: {value!r}"
+            )
+        return policy
+
+    def _resolve_missing_baseline_policy(self, per_call) -> str:
+        """Per call, then the import argument, then the variable, then ``create``."""
+        if per_call is not None:
+            return self._missing_baseline_policy(per_call)
+        if self.on_missing_baseline is not None:
+            return self.on_missing_baseline
+        variable = self._robot_variable(MISSING_BASELINE_VARIABLE, None)
+        return "create" if variable is None else self._missing_baseline_policy(variable)
+
+    def _relative_to_output(self, path: Path) -> str:
+        base = Path(self._robot_variable("${OUTPUT_DIR}", ".")).resolve()
+        try:
+            return Path(path).resolve().relative_to(base).as_posix()
+        except ValueError:
+            return str(Path(path).resolve())
+
+    def _write_baseline_result(self, keyword_name: str, event: str, baseline: Path, candidate: Path,
+                               context: dict, label: str, policy: str) -> None:
+        """Sidecar for a created, updated or missing baseline: the capture as
+        the only rendering, ``context.baseline`` naming the event."""
+        if not result_json_enabled(self.result_json):
+            return
+        import cv2
+
+        status = "FAIL" if event == "missing" else "PASS"
+        writer = ComparisonResultWriter(self.output_directory, keyword=keyword_name, library=LIBRARY_NAME,
+                                        pabot_index=self.PABOTQUEUEINDEX)
+        image = cv2.imread(str(candidate))
+        images = {}
+        rel = writer.save_page_image(image, 1, "candidate")
+        if rel:
+            images["candidate"] = rel
+        images.update(writer.save_thumbnail(image, 1))
+        notes = {
+            "created": "The capture was stored as the new baseline.",
+            "updated": "Reference run: the capture replaced the baseline.",
+            "missing": "No baseline exists; accept the capture to create it.",
+        }
+        writer.add_page(1, status, images=images, notes=[notes[event]])
+        rel_path = writer.write(
+            status=status,
+            reference={"path": str(baseline)},
+            candidate={"path": str(candidate)},
+            settings={"on_missing_baseline": policy},
+            notes=[notes[event]],
+            name=label,
+            context=dict(context, baseline=event),
+        )
+        robot_logger.info(f"{RESULT_LOG_PREFIX} {rel_path}")
+
+    def _discard_superseded_results(self) -> None:
+        origin = getattr(self, "_result_origin", None)
+        if not origin:
+            return
+        for writer, _ in origin["written"]:
+            writer.discard()
+        origin["written"].clear()
 
     def _robot_variable(self, variable: str, default):
         try:
@@ -326,7 +408,8 @@ class WebVisualTest(VisualTest):
         return Path(previous)
 
     def _compare_with_baseline(
-        self, name: str, capture, compare_kwargs: dict, origin_locator: Optional[str] = None
+        self, name: str, capture, compare_kwargs: dict, origin_locator: Optional[str] = None,
+        keyword_name: str = "Compare Page To Baseline",
     ):
         safe_name = sanitize_baseline_name(name)
         context = self._get_adapter().describe()
@@ -344,6 +427,7 @@ class WebVisualTest(VisualTest):
         accept_rendering_only = self._truthy(
             compare_kwargs.pop("accept_rendering_only", self.accept_rendering_only)
         )
+        policy = self._resolve_missing_baseline_policy(compare_kwargs.pop("on_missing_baseline", None))
         dom_path = baseline.with_suffix(".dom.json")
         dom_current: Optional[str] = None
         dom_verdict: Optional[dict] = None
@@ -354,21 +438,35 @@ class WebVisualTest(VisualTest):
                 robot_logger.warn(f"dom_analysis: snapshot failed — {exc}")
 
         candidate = self._stable_capture(capture, capture_dir, safe_name, 1)
+        if dom_current is not None:
+            # the capture's snapshot, so an accept in the dashboard can update the baseline's
+            candidate_dom = candidate.with_suffix(".dom.json")
+            candidate_dom.write_text(dom_current, encoding="utf-8")
+            context["dom_snapshot"] = self._relative_to_output(candidate_dom)
 
-        if self.reference_run and baseline.exists():
+        if self.reference_run:
+            event = "updated" if baseline.exists() else "created"
             baseline.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(candidate, baseline)
             if dom_current is not None:
                 dom_path.write_text(dom_current, encoding="utf-8")
-            robot_logger.info(f"Reference run: baseline updated: {baseline}")
+            robot_logger.info(f"Reference run: baseline {event}: {baseline}")
+            self._write_baseline_result(keyword_name, event, baseline, candidate, context, label, policy)
             return
 
         if not baseline.exists():
+            if policy == "fail":
+                self._write_baseline_result(keyword_name, "missing", baseline, candidate, context, label, policy)
+                raise AssertionError(
+                    f"Baseline '{label}' does not exist: {baseline}. "
+                    "Nothing was stored (on_missing_baseline=fail)."
+                )
             baseline.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(candidate, baseline)
             if dom_current is not None:
                 dom_path.write_text(dom_current, encoding="utf-8")
             robot_logger.warn(f"Baseline created: {baseline}")
+            self._write_baseline_result(keyword_name, "created", baseline, candidate, context, label, policy)
             return
 
         if dom_current is not None:
@@ -380,36 +478,45 @@ class WebVisualTest(VisualTest):
         compare_kwargs.setdefault("context", context)
         deadline = time.monotonic() + self.retry_timeout
         attempt = 1
-        while True:
-            attempt_kwargs = dict(compare_kwargs)
-            if ignore_locators:
-                masks = self._collect_ignore_masks(ignore_locators, origin_locator)
-                if masks:
-                    attempt_kwargs["mask"] = self._merge_masks(
-                        attempt_kwargs.get("mask"), masks
-                    )
-            try:
-                self.compare_images(str(baseline), str(candidate), **attempt_kwargs)
-                if dom_current is not None:
-                    # keep the DOM baseline aligned with the visually accepted state
-                    dom_path.write_text(dom_current, encoding="utf-8")
-                return
-            except AssertionError:
-                if time.monotonic() >= deadline:
-                    if (
-                        accept_rendering_only
-                        and dom_verdict is not None
-                        and dom_verdict.get("verdict") == "identical"
-                    ):
-                        robot_logger.warn(
-                            "Rendering-only difference accepted (DOM unchanged) — "
-                            "the visual failure is recorded for dashboard review."
+        # every attempt writes a result; only the final one is kept and logged
+        self._result_origin = {"keyword": keyword_name, "library": LIBRARY_NAME, "written": []}
+        try:
+            while True:
+                attempt_kwargs = dict(compare_kwargs)
+                attempt_kwargs["context"]["attempts"] = attempt
+                if ignore_locators:
+                    masks = self._collect_ignore_masks(ignore_locators, origin_locator)
+                    if masks:
+                        attempt_kwargs["mask"] = self._merge_masks(
+                            attempt_kwargs.get("mask"), masks
                         )
-                        return
-                    raise
-                time.sleep(self.retry_interval)
-                attempt += 1
-                robot_logger.info(
-                    f"Comparison failed — recapturing (attempt {attempt})."
-                )
-                candidate = self._stable_capture(capture, capture_dir, safe_name, attempt)
+                try:
+                    self.compare_images(str(baseline), str(candidate), **attempt_kwargs)
+                    if dom_current is not None:
+                        # keep the DOM baseline aligned with the visually accepted state
+                        dom_path.write_text(dom_current, encoding="utf-8")
+                    return
+                except AssertionError:
+                    if time.monotonic() >= deadline:
+                        if (
+                            accept_rendering_only
+                            and dom_verdict is not None
+                            and dom_verdict.get("verdict") == "identical"
+                        ):
+                            robot_logger.warn(
+                                "Rendering-only difference accepted (DOM unchanged) — "
+                                "the visual failure is recorded for dashboard review."
+                            )
+                            return
+                        raise
+                    self._discard_superseded_results()
+                    time.sleep(self.retry_interval)
+                    attempt += 1
+                    robot_logger.info(
+                        f"Comparison failed — recapturing (attempt {attempt})."
+                    )
+                    candidate = self._stable_capture(capture, capture_dir, safe_name, attempt)
+        finally:
+            origin, self._result_origin = self._result_origin, None
+            if origin["written"]:
+                robot_logger.info(f"{RESULT_LOG_PREFIX} {origin['written'][-1][1]}")

@@ -46,6 +46,14 @@ Library    DocTest.VisualTest    result_json=true    take_screenshots=true    sc
 Library    DocTest.PdfTest      result_json=true
 ```
 
+Or switch the sidecar on for every DocTest library of a run, including `DocTest.WebVisualTest` and the print-job keywords of `DocTest.PrintJobTests`:
+
+```bash
+robot --variable DOCTEST_RESULT_JSON:True tests/
+```
+
+An explicit `result_json` on an import wins over the variable, also when it is false.
+
 This writes one JSON file per comparison into `{OUTPUT_DIR}/doctest_results/` containing statuses, SSIM scores, diff regions, resolved masks, and separate per-page reference/candidate/diff renderings.
 
 Runs **without** `result_json` can still be ingested: the dashboard falls back to scraping screenshot references from the log and shows those comparisons as **degraded** — combined images only, no per-page review, no accept, no diff-region navigation. The UI tells you exactly what is missing and how to enable it.
@@ -106,17 +114,23 @@ Housekeeping: runs can be **deleted** from the run list (dashboard records and a
    | `5` | highlight — the library's rendering with all differences outlined (sidecars from current library versions) |
    | `n` / `p` | next / previous diff region |
 
+   **Results without page renderings** — print-job comparisons (`Compare Print Jobs`, `Compare Print Job Tickets`, `Compare Print Job Text`, `Compare Print Job Ink Coverage`) and `Compare Pdf Documents` — open as a findings view: differences grouped by page (plus a *Whole job* group), the comparison settings, and both documents with their detected format (`pcl5`, `pclxl`, `ps`, `pdf`, `image`). There is no image viewer and no page accept for them, and recompare is offered only for image comparisons.
+
+   **Web baselines**: a created, updated or missing web baseline appears with a *New baseline*, *Updated baseline* or *Missing baseline* badge and shows the capture alone. The baseline filter (next to the review-state filter) narrows the grid to one kind. A missing baseline (`on_missing_baseline=fail`) is a failed comparison: accepting it stores the capture as the baseline, creating missing directories, and clears the gate.
+
+   **Assessment**: when the sidecar holds an LLM assessment or a DOM verdict, the view shows it (decision, reason, confidence, notes; DOM verdict with its changes), and the grid shows *DOM identical* / *LLM approved* badges. Web comparisons that passed only because the difference was rendering-only (`accept_rendering_only`) are marked *rendering-only*: they don't block the gate, but they can be filtered, selected and accepted. Accepting a web comparison with DOM analysis also updates the baseline's DOM snapshot (`<name>.dom.json`).
+
    **Root cause**: with a diff region selected, *Explain region (text)* extracts and compares the text inside the region (reference vs candidate, via the library's own engine at the comparison's DPI) — showing *what* changed, not just where. Failing `Compare Pdf Documents` comparisons additionally render their differences as per-facet sections (text, metadata, structure, …).
 
    Every mode supports **zoom** (mouse wheel, 0.25×–8×) and **pan** (drag), synchronized across side-by-side panes. Pages auto-fit the pane when opened; **Fit** / **100%** buttons and double-click (refit) switch between fitted and actual size, and jumping to a diff region centers it at the current zoom. All detected diff regions are outlined by default (toggleable via the *diff regions* checkbox); the selected region gets the solid highlight.
 
 3. Decide:
-   - **Accept page / Accept document** — copies the candidate file over the reference (identical layout to a `REFERENCE_RUN`), records actor, reason, and SHA-256 before/after in the audit table, and marks the comparison `accepted`. For **multi-page PDFs**, page-level accept is impossible at file level — the UI offers document-level accept or mask creation instead, and never silently writes partial files.
+   - **Accept page / Accept document** — copies the candidate file over the reference (identical layout to a `REFERENCE_RUN`), records actor, reason, and SHA-256 before/after in the audit table, and marks the comparison `accepted`. For **multi-page PDFs**, page-level accept is impossible at file level — the UI offers document-level accept or mask creation instead, and never silently writes partial files. Accept is refused (no file is written) when there is no reference file (for example a ticket dictionary), when the reference was downloaded from a URL, or when reference and candidate are different formats (a PCL job cannot replace a PDF reference); paths outside the configured roots are refused with 403.
    - **Reject** — stores the reason, marks the comparison `rejected`, and **Download bug data** gives you a ZIP with reference, candidate, all failing diff images, the sidecar JSON, and decision metadata — ready to attach to a ticket.
 
    **Review by similarity**: the *By similarity* view groups unresolved failures whose differences are identical (same diff-region geometry and pixel content — one layout change hitting 50 invoices becomes one card). *Accept group (n)* promotes every member with one confirmed action; strict matching keeps batch accepts safe, and unique failures stay listed individually.
 
-   **Batch review**: the grid offers multi-select checkboxes with *Accept selected (n)* and an *Accept all unresolved in run* action — both behind a confirmation stating how many baseline files will be written. Comparisons that cannot be promoted (degraded records, files outside the configured roots) are skipped with a reason instead of aborting the batch; every promotion keeps its own audit row.
+   **Batch review**: the grid offers multi-select checkboxes with *Accept selected (n)* and an *Accept all unresolved in run* action (which includes rendering-only results not yet accepted) — both behind a confirmation stating how many baseline files will be written. Comparisons that cannot be promoted (degraded records, files outside the configured roots) are skipped with a reason instead of aborting the batch; every promotion keeps its own audit row.
 
 When a newer run of the same test is ingested, pages whose images changed return to `unresolved`; unchanged pages keep their accepted/rejected state, and all past decisions stay queryable.
 
@@ -167,9 +181,9 @@ doctest-dashboard ingest <output.xml>
 | Endpoint | Purpose |
 |---|---|
 | `POST /api/ingest` | ingest an output.xml |
-| `GET /api/runs`, `GET /api/runs/{id}/tests` | browse |
+| `GET /api/runs`, `GET /api/runs/{id}/tests` | browse; `tests` filters with `status`, `review_state`, `assessment` (`rendering_only`, `dom_identical`, `llm_approve`) and `baseline` (`any`, `created`, `updated`, `missing`) |
 | `PATCH /api/runs/{id}` | set/clear a user label for a run |
-| `GET /api/comparisons/{id}` | full detail incl. pages and sidecar |
+| `GET /api/comparisons/{id}` | full detail incl. pages, sidecar and `recompare_allowed` |
 | `POST /api/pages/{id}/accept`, `POST /api/comparisons/{id}/accept` | baseline promotion |
 | `POST /api/comparisons/{id}/reject`, `GET .../bugdata` | reject + bug bundle |
 | `GET/PUT /api/masks` | masks.json round-trip |

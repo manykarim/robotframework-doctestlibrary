@@ -17,6 +17,7 @@ from DocTest.PrintJobContent import (coloured_pages, compare_text, convert_print
 from DocTest.PrintJobFonts import read_fonts
 from DocTest.PrintJobParsing import count_postscript_pages, read_pcl_pages, read_postscript
 from DocTest.PrintJobTicket import read_ticket, ticket_differences, ticket_mismatches
+from DocTest.ResultWriter import RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled, robot_variable
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +166,8 @@ def compare_print_jobs(type, reference_file, test_file, ignore_properties: Union
         ``reference_file`` and ``test_file`` may be .ps or .pcl files
 
 
+        With ``${DOCTEST_RESULT_JSON}`` set to true, the keyword writes a result sidecar for the review dashboard, with its findings grouped per page.
+
         Examples:
         | `Compare Print Jobs`    pcl    reference.pcl    candidate.pcl    #Performs a property comparison of both files
         | `Compare Print Jobs`    ps    reference.ps    candidate.ps    #Performs a property comparison of both files
@@ -182,7 +185,12 @@ def compare_print_jobs(type, reference_file, test_file, ignore_properties: Union
         raise ValueError(
             f"Unsupported print job type '{type}'. Supported types are: 'pcl', 'ps'."
         )
-    compare_properties(reference_print_job, test_print_job, ignore_properties)
+    differences = property_differences(reference_print_job, test_print_job, ignore_properties)
+    _write_print_job_result("Compare Print Jobs", reference_file, test_file,
+                            {"type": type, "ignore_properties": ignore_properties},
+                            property_facets(differences))
+    if differences:
+        raise AssertionError('The compared print jobs are different.')
 
 
 def _normalize_name(name):
@@ -233,6 +241,14 @@ def _as_list(value):
 
 
 def compare_properties(reference_print_job, test_print_job, ignore_properties=None):
+    if property_differences(reference_print_job, test_print_job, ignore_properties):
+        raise AssertionError('The compared print jobs are different.')
+
+
+@not_keyword
+def property_differences(reference_print_job, test_print_job, ignore_properties=None) -> List[Dict]:
+    """Differing properties of two print jobs, as ``{file, property, value}``
+    dictionaries (``file`` is ``reference``, ``test`` or ``both``); logged as well."""
     properties_are_equal = True
     list_difference = []
     ignored = _ignored_names(ignore_properties)
@@ -279,7 +295,7 @@ def compare_properties(reference_print_job, test_print_job, ignore_properties=No
 
     if not properties_are_equal:
         robot_logger.info(pformat(list_difference))
-        raise AssertionError('The compared print jobs are different.')
+    return list_difference
 
 @keyword
 def check_print_job_property(print_job, property, value):
@@ -403,6 +419,8 @@ def compare_print_job_tickets(reference, candidate, ignore_properties: Union[Lis
     Different drivers emit different PJL, so cross-language comparisons
     usually ignore the job-level values:
 
+    With ``${DOCTEST_RESULT_JSON}`` set to true, the keyword writes a result sidecar for the review dashboard, with its findings grouped per page.
+
     Examples:
     | `Compare Print Job Tickets`    reference.pcl    candidate.pcl
     | `Compare Print Job Tickets`    invoice.pcl    invoice.ps    ignore_properties=pjl,resolution,color_mode
@@ -412,6 +430,10 @@ def compare_print_job_tickets(reference, candidate, ignore_properties: Union[Lis
     robot_logger.info("Reference ticket:\n" + pformat(reference_ticket))
     robot_logger.info("Candidate ticket:\n" + pformat(candidate_ticket))
     differences = ticket_differences(reference_ticket, candidate_ticket, _ignored_names(ignore_properties))
+    _write_print_job_result("Compare Print Job Tickets", reference, candidate,
+                            {"ignore_properties": ignore_properties,
+                             "mapping": mapping if isinstance(mapping, str) else (None if mapping is None else "dict")},
+                            findings_facets("ticket", differences))
     if differences:
         robot_logger.info("\n".join(differences))
         shown = differences[:20]
@@ -448,6 +470,91 @@ def print_job_ticket_should_contain(print_job, page: Optional[int] = None,
 # --------------------------------------------------------------------------
 # Page content: text, ink coverage, PDF form
 # --------------------------------------------------------------------------
+
+_PAGE_PREFIX = re.compile(r"^page (\d+)(?:/(\d+))?:\s*")
+
+
+def _facet(facet: str, page: Optional[int], lines: List[str], data: Dict) -> Dict:
+    where = f"page {page}" if page is not None else "job"
+    count = len(lines)
+    description = lines[0] if count == 1 else f"{where}: {count} differences"
+    return {"facet": facet, "description": description, "details": "\n".join(lines),
+            "data": dict(data, page=page)}
+
+
+@not_keyword
+def findings_facets(facet: str, findings: List[str]) -> List[Dict]:
+    """Group report lines into one facet per page (``page N: …``; for pages
+    paired as ``page N/M:`` the reference page counts) and one job-level facet."""
+    pages: Dict[int, List[str]] = {}
+    job: List[str] = []
+    for line in findings:
+        match = _PAGE_PREFIX.match(line)
+        if match:
+            pages.setdefault(int(match.group(1)), []).append(line)
+        else:
+            job.append(line)
+    facets = [_facet(facet, None, job, {"differences": job})] if job else []
+    for page in sorted(pages):
+        facets.append(_facet(facet, page, pages[page], {"differences": pages[page]}))
+    return facets
+
+
+def _property_line(difference: Dict) -> str:
+    value = difference.get("value")
+    if isinstance(value, dict) and "property" in value:
+        return f"{difference.get('file')}: {value.get('property')} = {value.get('value')}"
+    return f"{difference.get('file')}: {difference.get('property')} = {value}"
+
+
+@not_keyword
+def property_facets(differences: List[Dict]) -> List[Dict]:
+    """Group property differences by the page their value names; the rest
+    (page count, language, job-level comments) forms the job-level facet."""
+    pages: Dict[int, List[Dict]] = {}
+    job: List[Dict] = []
+    for difference in differences:
+        value = difference.get("value")
+        page = value.get("page") if isinstance(value, dict) else None
+        if page is not None and str(page).isdigit():
+            pages.setdefault(int(page), []).append(difference)
+        else:
+            job.append(difference)
+    facets = []
+    if job:
+        facets.append(_facet("properties", None, [_property_line(d) for d in job], {"differences": job}))
+    for page in sorted(pages):
+        facets.append(_facet("properties", page, [_property_line(d) for d in pages[page]],
+                             {"differences": pages[page]}))
+    return facets
+
+
+def _input_descriptor(original, local: Optional[str] = None) -> Dict:
+    """Descriptor of a compared input: no path for a ticket dictionary, the
+    URL for a downloaded input (with its local copy when one was made)."""
+    if isinstance(original, dict):
+        return {"path": None}
+    if is_url(str(original)):
+        return {"path": local, "url": str(original)}
+    return {"path": str(local or original)}
+
+
+def _write_print_job_result(keyword_name: str, reference, candidate, settings: Dict, facets: List[Dict],
+                            local=(None, None)) -> None:
+    """Write the sidecar of a print-job comparison when ``${DOCTEST_RESULT_JSON}`` is true."""
+    if not result_json_enabled(None):
+        return
+    output_dir = robot_variable("${OUTPUT DIR}")
+    writer = ComparisonResultWriter(Path(output_dir) if output_dir else Path.cwd(), keyword=keyword_name,
+                                    library="DocTest.PrintJobTests",
+                                    pabot_index=robot_variable("${PABOTQUEUEINDEX}"))
+    rel_path = writer.write(status="FAIL" if facets else "PASS",
+                            reference=_input_descriptor(reference, local[0]),
+                            candidate=_input_descriptor(candidate, local[1]),
+                            settings=settings, facets=facets,
+                            notes=["Print-job comparisons record their findings as facets."])
+    robot_logger.info(f"{RESULT_LOG_PREFIX} {rel_path}")
+
 
 def _local(print_job) -> str:
     return download_file_from_url(print_job) if is_url(print_job) else str(print_job)
@@ -583,6 +690,8 @@ def compare_print_job_text(reference, candidate, ignore_patterns: Union[List[str
     and ``page 2: + Total: 13.00``, each page's similarity and decoding method,
     and a differing page count.
 
+    With ``${DOCTEST_RESULT_JSON}`` set to true, the keyword writes a result sidecar for the review dashboard, with its findings grouped per page.
+
     Examples:
     | `Compare Print Job Text`    reference.pcl    candidate.pcl
     | `Compare Print Job Text`    reference.pcl    candidate.pcl    ignore_patterns=Date: .*
@@ -596,6 +705,11 @@ def compare_print_job_text(reference, candidate, ignore_patterns: Union[List[str
     robot_logger.info("Candidate text:\n" + cand_content.text().replace("\f", "\n--- page break ---\n"))
     report = compare_text(ref_content, cand_content, _string_list(ignore_patterns), is_truthy(case_sensitive),
                           float(similarity))
+    _write_print_job_result("Compare Print Job Text", reference, candidate,
+                            {"ignore_patterns": _string_list(ignore_patterns),
+                             "case_sensitive": is_truthy(case_sensitive), "similarity": float(similarity),
+                             "font_dirs": _string_list(font_dirs), "ocr_language": ocr_language},
+                            findings_facets("text", report), local=(reference_path, candidate_path))
     if report:
         shown = report[:20]
         if len(report) > 20:
@@ -726,13 +840,18 @@ def compare_print_job_ink_coverage(reference, candidate, tolerance: float = 0.00
     a page differs by more than ``tolerance`` (default ``0.005``), or when the
     page counts differ, e.g. ``page 1: K 0.05938 → 0.05690`` for a removed logo.
 
+    With ``${DOCTEST_RESULT_JSON}`` set to true, the keyword writes a result sidecar for the review dashboard, with its findings grouped per page.
+
     Example:
     | `Compare Print Job Ink Coverage`    reference.pcl    candidate.pcl    tolerance=0.001
     """
-    reference_ink = ink_coverage(convert_print_job(_local(reference)))
-    candidate_ink = ink_coverage(convert_print_job(_local(candidate)))
+    reference_path, candidate_path = _local(reference), _local(candidate)
+    reference_ink = ink_coverage(convert_print_job(reference_path))
+    candidate_ink = ink_coverage(convert_print_job(candidate_path))
     robot_logger.info(f"Reference ink coverage: {reference_ink}\nCandidate ink coverage: {candidate_ink}")
     differences = ink_differences(reference_ink, candidate_ink, float(tolerance))
+    _write_print_job_result("Compare Print Job Ink Coverage", reference, candidate, {"tolerance": float(tolerance)},
+                            findings_facets("ink", differences), local=(reference_path, candidate_path))
     if differences:
         raise AssertionError("The ink coverage of the print jobs is different:\n" + "\n".join(differences))
 

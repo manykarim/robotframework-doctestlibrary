@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api, assetUrl, ComparisonDetail, Page, Region } from "./api";
+import { api, assetUrl, BASELINE_LABELS, ComparisonDetail, Page, Region } from "./api";
 import { useViewTransform, ZoomPane } from "./ZoomPane";
 
 type Mode = "side-by-side" | "overlay" | "blink" | "swipe" | "highlight";
@@ -87,6 +87,10 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
   const dpi = detail.sidecar_json?.reference?.dpi;
   const title = detail.label || detail.test_name || detail.keyword;
   const hasPages = detail.pages.length > 0;
+  const sidecar = detail.sidecar_json;
+  const baselineEvent: string | undefined = sidecar?.context?.baseline;
+  // a baseline result carries only the capture: one image, no comparison modes
+  const singleImage = !!page && !page.images["reference"] && !!page.images["candidate"];
 
   return (
     <div>
@@ -102,6 +106,14 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
           {detail.review_state}
         </span>
         {isDegraded && <span className="badge degraded">degraded</span>}
+        {baselineEvent && (
+          <span className={`badge baseline ${baselineEvent}`} data-testid="baseline-badge">
+            {BASELINE_LABELS[baselineEvent] ?? baselineEvent}
+          </span>
+        )}
+        {!!detail.rendering_only && (
+          <span className="badge assessment" data-testid="rendering-only-badge">rendering-only</span>
+        )}
         {dpi && <span className="dpi-banner" data-testid="dpi-banner">DPI {dpi}</span>}
         <ContextChips context={detail.sidecar_json?.context} />
       </div>
@@ -112,8 +124,12 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
         </p>
       )}
 
+      <AssessmentPanel sidecar={sidecar} />
+
       {isDegraded ? (
         <DegradedView detail={detail} />
+      ) : hasPages && singleImage && page ? (
+        <SingleImageView page={page} event={baselineEvent} />
       ) : hasPages ? (
         <>
           <div className="toolbar">
@@ -174,6 +190,8 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
             />
           )}
         </>
+      ) : sidecar ? (
+        <FindingsView sidecar={sidecar} />
       ) : (
         <p className="note" data-testid="no-pages-note">
           This comparison has no page renderings — review the facet and history data below.
@@ -205,7 +223,7 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
         </div>
       )}
 
-      {(detail.sidecar_json?.facets?.length ?? 0) > 0 && (
+      {hasPages && (detail.sidecar_json?.facets?.length ?? 0) > 0 && (
         <div className="pane" data-testid="facets-panel">
           <strong>Differences by facet</strong>
           {detail.sidecar_json.facets.map((facet: any, index: number) => (
@@ -290,6 +308,134 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
           </a>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Stored LLM assessment and DOM verdict, when the sidecar has them. */
+function AssessmentPanel({ sidecar }: { sidecar: any }) {
+  const llm = sidecar?.llm;
+  const dom = sidecar?.context?.dom_analysis;
+  if (!llm && !dom) return null;
+  return (
+    <div className="pane" data-testid="assessment-panel">
+      <strong>Assessment</strong>
+      {dom && (
+        <div data-testid="assessment-dom">
+          <span className={`badge ${dom.verdict === "identical" ? "PASS" : "FAIL"}`}>DOM {dom.verdict}</span>{" "}
+          {dom.verdict === "identical" && (
+            <span className="note">The DOM is unchanged: the difference is rendering only.</span>
+          )}
+          {Array.isArray(dom.changes) && dom.changes.length > 0 && (
+            <ul className="assessment-changes">
+              {dom.changes.map((change: string, index: number) => <li key={index}>{change}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+      {llm && (
+        <div data-testid="assessment-llm">
+          <span className={`badge ${llm.decision === "approve" ? "PASS" : "FAIL"}`}>LLM {llm.decision}</span>{" "}
+          {llm.confidence != null && (
+            <span className="note" data-testid="assessment-llm-confidence">
+              confidence {Number(llm.confidence).toFixed(2)}
+            </span>
+          )}
+          {llm.reason && <p data-testid="assessment-llm-reason">{llm.reason}</p>}
+          {llm.notes && <p className="note">{llm.notes}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Findings of a result without page renderings (print jobs, PDF structure):
+ * facets grouped by page, the settings and both documents. */
+function FindingsView({ sidecar }: { sidecar: any }) {
+  const facets: any[] = sidecar.facets ?? [];
+  const groups = new Map<string, any[]>();
+  for (const facet of facets) {
+    const page = facet?.data?.page;
+    const key = page == null ? "job" : `page ${page}`;
+    groups.set(key, [...(groups.get(key) ?? []), facet]);
+  }
+  const keys = Array.from(groups.keys()).sort((a, b) =>
+    a === "job" ? -1 : b === "job" ? 1 : parseInt(a.slice(5), 10) - parseInt(b.slice(5), 10),
+  );
+  const settings = Object.entries(sidecar.settings ?? {});
+  const shown = (value: any) =>
+    value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0)
+      ? "default"
+      : typeof value === "string" ? value : JSON.stringify(value);
+  return (
+    <div data-testid="findings-view">
+      <div className="pane" data-testid="facets-panel">
+        <strong>Findings</strong>
+        {facets.length === 0 && <p className="note">No differences were found.</p>}
+        {keys.map((key) => (
+          <div key={key} data-testid={`findings-${key.replace(" ", "-")}`}>
+            <p className="note">{key === "job" ? "Whole job" : key[0].toUpperCase() + key.slice(1)}</p>
+            {groups.get(key)!.map((facet, index) => (
+              <details key={index} className="facet" open data-testid={`facet-${facet.facet}`}>
+                <summary>
+                  <span className="badge FAIL">{facet.facet}</span> {facet.description}
+                </summary>
+                <pre className="facet-details">{facet.details}</pre>
+              </details>
+            ))}
+          </div>
+        ))}
+      </div>
+      <div className="pane" data-testid="documents-panel">
+        <strong>Documents</strong>
+        <table className="grid">
+          <tbody>
+            {(["reference", "candidate"] as const).map((role) => {
+              const doc = sidecar[role] ?? {};
+              return (
+                <tr key={role} data-testid={`document-${role}`}>
+                  <td>{role}</td>
+                  <td>{doc.path ?? doc.url ?? "(not a file)"}</td>
+                  <td>{doc.format && <span className="chip" data-testid={`format-${role}`}>{doc.format}</span>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {settings.length > 0 && (
+        <div className="pane" data-testid="settings-panel">
+          <strong>Settings</strong>
+          <table className="grid">
+            <tbody>
+              {settings.map(([key, value]) => (
+                <tr key={key}>
+                  <td>{key}</td>
+                  <td><code>{shown(value)}</code></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A created, updated or missing baseline: the capture alone. */
+function SingleImageView({ page, event }: { page: Page; event?: string }) {
+  const view = useViewTransform();
+  const text: Record<string, string> = {
+    created: "This capture was stored as the new baseline.",
+    updated: "This capture replaced the baseline (reference run).",
+    missing: "No baseline exists. Accept to store this capture as the baseline.",
+  };
+  return (
+    <div className="viewer" data-testid="single-image">
+      <p className="note">{(event && text[event]) || "Capture"}</p>
+      <ZoomPane view={view} testid="pane-single">
+        <img src={assetUrl(page.images["candidate"])} />
+      </ZoomPane>
     </div>
   );
 }

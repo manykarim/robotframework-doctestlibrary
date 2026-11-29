@@ -44,7 +44,9 @@ def run_accept(run_id: int, decision: DecisionRequest,
                state: AppState = Depends(get_state)):
     ids = [row["id"] for row in state.db.query(
         "SELECT c.id AS id FROM comparisons c JOIN tests t ON c.test_id = t.id "
-        "WHERE t.run_id = ? AND c.status = 'FAIL' AND c.review_state = 'unresolved' "
+        "WHERE t.run_id = ? AND ((c.status = 'FAIL' AND c.review_state = 'unresolved') "
+        # rendering-only passes keep their recorded difference until someone accepts it
+        "OR (c.rendering_only = 1 AND c.review_state != 'accepted')) "
         "ORDER BY c.id", (run_id,))]
     return accept_many(state.db, state.config, ids,
                        actor=decision.actor, reason=decision.reason)

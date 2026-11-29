@@ -24,7 +24,7 @@ from doctest_dashboard.models.sidecar import parse_sidecar
 
 LOG = logging.getLogger(__name__)
 
-DOCTEST_LIBRARIES = {"DocTest.VisualTest", "DocTest.PdfTest"}
+DOCTEST_LIBRARY_PREFIX = "DocTest."
 RESULT_MESSAGE_RE = re.compile(r"DOCTEST_RESULT:\s*(\S+)")
 IMG_SRC_RE = re.compile(r'<img[^>]+src="([^"]+)"')
 
@@ -102,6 +102,47 @@ def _keyword_owner(keyword) -> Optional[str]:
     return str(owner) if owner else None
 
 
+def _is_keyword(node) -> bool:
+    return node.__class__.__name__ == "Keyword"
+
+
+def _logs_own_result(item) -> bool:
+    """True when ``item`` logged a result message itself: directly or inside
+    its control structures (IF, FOR, TRY, WHILE), never in nested keywords."""
+    for child in getattr(item, "body", []):
+        if child.__class__.__name__ == "Message":
+            if RESULT_MESSAGE_RE.search(child.message or ""):
+                return True
+        elif not _is_keyword(child) and _logs_own_result(child):
+            return True
+    return False
+
+
+def _is_comparison_keyword(keyword) -> bool:
+    """A DocTest ``Compare …`` keyword, or any keyword (e.g. from a library
+    imported under another name) that logged its own result message."""
+    owner = _keyword_owner(keyword) or ""
+    name = str(getattr(keyword, "name", "") or getattr(keyword, "kwname", ""))
+    if owner.startswith(DOCTEST_LIBRARY_PREFIX) and name.lower().startswith("compare"):
+        return True
+    return _logs_own_result(keyword)
+
+
+def review_flags(sidecar_data, keyword_status: str) -> Dict[str, Any]:
+    """Columns derived from a sidecar for server-side filters."""
+    context = sidecar_data.context or {}
+    dom = context.get("dom_analysis") if isinstance(context.get("dom_analysis"), dict) else {}
+    llm = sidecar_data.llm or {}
+    return {
+        # the library passed a comparison its own sidecar records as failed (accept_rendering_only)
+        "rendering_only": keyword_status == "PASS" and sidecar_data.status == "FAIL",
+        "dom_verdict": dom.get("verdict"),
+        "llm_decision": str(llm.get("decision")).lower() if llm.get("decision") else None,
+        "baseline_event": context.get("baseline") if context.get("baseline") in ("created", "updated", "missing")
+        else None,
+    }
+
+
 class _ComparisonCollector(ResultVisitor):
     def __init__(self, database: Database, config: AppConfig, run_id: int, base_dir: Path):
         self.database = database
@@ -133,12 +174,8 @@ class _ComparisonCollector(ResultVisitor):
         for child in getattr(item, "body", []):
             if child.__class__.__name__ == "Message":
                 continue
-            is_keyword = child.__class__.__name__ == "Keyword"
-            owner = _keyword_owner(child) if is_keyword else None
-            if owner in DOCTEST_LIBRARIES and str(
-                getattr(child, "name", "") or getattr(child, "kwname", "")
-            ).lower().startswith("compare"):
-                found.append(child)
+            if _is_keyword(child) and _is_comparison_keyword(child):
+                found.append(child)  # never descend: its inner keywords belong to this comparison
             else:
                 found.extend(self._find_comparison_keywords(child))
         return found
@@ -190,6 +227,7 @@ class _ComparisonCollector(ResultVisitor):
                 candidate_path=sidecar_data.candidate.path,
                 group_key=group_key,
                 label=label,
+                flags=review_flags(sidecar_data, status),
             )
             self.sidecar_comparisons += 1
             for page in sidecar_data.pages:

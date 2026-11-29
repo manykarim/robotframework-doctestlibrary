@@ -66,6 +66,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
   const [showDiffRegions, setShowDiffRegions] = useState(true);
   const [message, setMessage] = useState<{ kind: string; text: string } | null>(null);
   const [recompareResult, setRecompareResult] = useState<string | null>(null);
+  const [recompareAllowed, setRecompareAllowed] = useState(true);
   const [importText, setImportText] = useState("");
   const [browser, setBrowser] = useState<"doc" | "mask" | null>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
@@ -108,6 +109,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
       .then((detail) => {
         const failing = detail.pages.find((page) => page.status === "FAIL");
         if (failing) setDiffRegions(failing.regions);
+        setRecompareAllowed(detail.recompare_allowed !== false);
       })
       .catch((e) => setMessage({ kind: "error", text: `Diff regions unavailable: ${e.message || e}` }));
   }, [comparisonId]);
@@ -383,7 +385,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
           title={maskFile ? "Save masks to this file" : "Choose a mask file first"}>
           Save
         </button>
-        {comparisonId && (
+        {comparisonId && recompareAllowed && (
           <>
             <button data-testid="recompare" onClick={recompare}>
               Recompare with these masks

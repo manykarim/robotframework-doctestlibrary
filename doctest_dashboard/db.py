@@ -44,7 +44,11 @@ CREATE TABLE IF NOT EXISTS comparisons (
     identity TEXT NOT NULL,
     images_json TEXT,
     group_key TEXT,
-    label TEXT
+    label TEXT,
+    rendering_only INTEGER NOT NULL DEFAULT 0,
+    dom_verdict TEXT,
+    llm_decision TEXT,
+    baseline_event TEXT
 );
 CREATE TABLE IF NOT EXISTS pages (
     id INTEGER PRIMARY KEY,
@@ -78,6 +82,10 @@ CREATE TABLE IF NOT EXISTS assets (
     token TEXT PRIMARY KEY,
     path TEXT NOT NULL
 );
+"""
+
+# indexes after the additive columns: an older database gets its columns first
+INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_tests_run ON tests(run_id);
 CREATE INDEX IF NOT EXISTS idx_comparisons_test ON comparisons(test_id);
 CREATE INDEX IF NOT EXISTS idx_comparisons_identity ON comparisons(identity);
@@ -110,11 +118,16 @@ class Database:
                 "ALTER TABLE comparisons ADD COLUMN group_key TEXT",
                 "ALTER TABLE comparisons ADD COLUMN label TEXT",
                 "ALTER TABLE runs ADD COLUMN label TEXT",
+                "ALTER TABLE comparisons ADD COLUMN rendering_only INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE comparisons ADD COLUMN dom_verdict TEXT",
+                "ALTER TABLE comparisons ADD COLUMN llm_decision TEXT",
+                "ALTER TABLE comparisons ADD COLUMN baseline_event TEXT",
             ):
                 try:
                     self._conn.execute(statement)
                 except sqlite3.OperationalError:
                     pass
+            self._conn.executescript(INDEXES)
             self._conn.commit()
 
     def close(self) -> None:
@@ -172,19 +185,23 @@ class Database:
                           candidate_path: Optional[str] = None,
                           images: Optional[List[str]] = None,
                           group_key: Optional[str] = None,
-                          label: Optional[str] = None) -> int:
+                          label: Optional[str] = None,
+                          flags: Optional[Dict[str, Any]] = None) -> int:
+        flags = flags or {}
         cursor = self.execute(
             "INSERT INTO comparisons (test_id, keyword, library, status, degraded, "
             "review_state, sidecar_path, sidecar_json, reference_path, candidate_path, "
-            "identity, images_json, group_key, label) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "identity, images_json, group_key, label, rendering_only, dom_verdict, "
+            "llm_decision, baseline_event) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (test_id, keyword, library, status, int(degraded),
              "unresolved" if status == "FAIL" else "passed",
              sidecar_path,
              json.dumps(sidecar_json) if sidecar_json is not None else None,
              reference_path, candidate_path, identity,
              json.dumps(images) if images is not None else None,
-             group_key, label))
+             group_key, label, int(bool(flags.get("rendering_only"))), flags.get("dom_verdict"),
+             flags.get("llm_decision"), flags.get("baseline_event")))
         return cursor.lastrowid
 
     def set_run_label(self, run_id: int, label: Optional[str]) -> None:
@@ -278,9 +295,18 @@ class Database:
         total = self.query_one("SELECT COUNT(*) AS n FROM runs")["n"]
         return rows, total
 
+    ASSESSMENT_FILTERS = {
+        "rendering_only": "c.rendering_only = 1",
+        "dom_identical": "c.dom_verdict = 'identical'",
+        "llm_approve": "c.llm_decision = 'approve'",
+    }
+    BASELINE_EVENTS = ("created", "updated", "missing")
+
     def list_grid(self, run_id: int, status: Optional[str] = None,
                   review_state: Optional[str] = None,
-                  limit: int = 50, offset: int = 0):
+                  limit: int = 50, offset: int = 0,
+                  assessment: Optional[str] = None,
+                  baseline: Optional[str] = None):
         """Grid rows with SQL-side filters and a subquery thumbnail."""
         where = ["t.run_id = ?"]
         params: list = [run_id]
@@ -290,6 +316,20 @@ class Database:
         if review_state:
             where.append("c.review_state = ?")
             params.append(review_state)
+        if assessment:
+            if assessment not in self.ASSESSMENT_FILTERS:
+                raise ValueError(f"Unknown assessment filter {assessment!r}; "
+                                 f"use one of {', '.join(self.ASSESSMENT_FILTERS)}")
+            where.append(self.ASSESSMENT_FILTERS[assessment])
+        if baseline:
+            if baseline == "any":
+                where.append("c.baseline_event IS NOT NULL")
+            elif baseline in self.BASELINE_EVENTS:
+                where.append("c.baseline_event = ?")
+                params.append(baseline)
+            else:
+                raise ValueError(f"Unknown baseline filter {baseline!r}; "
+                                 f"use any, {', '.join(self.BASELINE_EVENTS)}")
         clause = " AND ".join(where)
         total = self.query_one(
             f"SELECT COUNT(*) AS n FROM tests t JOIN comparisons c ON c.test_id = t.id "
@@ -297,10 +337,13 @@ class Database:
         rows = self.query(
             "SELECT t.id AS test_id, t.suite, t.name, t.status AS test_status, "
             "c.id AS comparison_id, c.keyword, c.library, c.status, c.degraded, "
-            "c.review_state, c.identity, c.label, "
+            "c.review_state, c.identity, c.label, c.rendering_only, c.dom_verdict, "
+            "c.llm_decision, c.baseline_event, "
+            # first failing page, else the first page with an image (e.g. a new baseline)
             "(SELECT p.images_json FROM pages p "
-            " WHERE p.comparison_id = c.id AND p.status = 'FAIL' "
-            " ORDER BY p.page_no LIMIT 1) AS thumb_json "
+            " WHERE p.comparison_id = c.id AND (p.status = 'FAIL' OR "
+            "  (p.images_json IS NOT NULL AND p.images_json != '{}')) "
+            " ORDER BY p.status = 'FAIL' DESC, p.page_no LIMIT 1) AS thumb_json "
             "FROM tests t JOIN comparisons c ON c.test_id = t.id "
             f"WHERE {clause} ORDER BY t.id, c.id LIMIT ? OFFSET ?",
             tuple(params) + (limit, offset))

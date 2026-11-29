@@ -183,3 +183,14 @@ Get Print Job Text of glyphs positioned one by one
 
 Get Print Job Text rejects a malformed OCR language
     Run Keyword And Expect Error    *'deu;rm' is not a valid OCR language*    Get Print Job Text    ${PJ_DIR}/content_date_a.ps    ocr_language=deu;rm
+
+Print job comparisons write result sidecars when switched on
+    Set Test Variable    ${DOCTEST_RESULT_JSON}    True
+    Run Keyword And Expect Error    The compared print job tickets are different:*
+    ...    Compare Print Job Tickets    ${TESTDATA_DIR}/invoice.pcl    ${TESTDATA_DIR}/invoice_letterformat.pcl
+    ${sidecars}    List Files In Directory    ${OUTPUT DIR}${/}doctest_results    pattern=*.json    absolute=True
+    ${newest}    Evaluate    max([p for p in $sidecars if not p.endswith('run.json')], key=os.path.getmtime)    modules=os
+    ${data}    Evaluate    json.load(open($newest, encoding='utf-8'))    modules=json
+    Should Be Equal    ${data}[keyword]    Compare Print Job Tickets
+    Should Be Equal    ${data}[status]    FAIL
+    Should Be Equal As Integers    ${data}[facets][0][data][page]    1

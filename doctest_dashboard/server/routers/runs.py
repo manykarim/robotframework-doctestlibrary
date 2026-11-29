@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from typing import Optional
 
 from doctest_dashboard.ingest import ingest_output_xml
+from doctest_dashboard.review import recompare_refusal
 from doctest_dashboard.server.schemas import IngestRequest, RunLabelRequest
 from doctest_dashboard.server.state import AppState, get_state, require_token
 
@@ -33,10 +34,16 @@ def list_tests(
     review_state: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    assessment: Optional[str] = None,
+    baseline: Optional[str] = None,
     state: AppState = Depends(get_state),
 ):
-    rows, total = state.db.list_grid(
-        run_id, status=status, review_state=review_state, limit=limit, offset=offset)
+    try:
+        rows, total = state.db.list_grid(
+            run_id, status=status, review_state=review_state, limit=limit, offset=offset,
+            assessment=assessment, baseline=baseline)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     return {"rows": rows, "total": total}
 
 
@@ -101,4 +108,7 @@ def get_comparison(comparison_id: int, state: AppState = Depends(get_state)):
         page["images"] = json.loads(page["images_json"]) if page["images_json"] else {}
         del page["regions_json"], page["images_json"]
     comparison["pages"] = pages
+    refusal = recompare_refusal(comparison)
+    comparison["recompare_allowed"] = refusal is None
+    comparison["recompare_refusal"] = refusal
     return comparison

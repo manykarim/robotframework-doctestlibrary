@@ -26,6 +26,72 @@ RUN_MANIFEST_NAME = "run.json"
 THUMB_WIDTH = 240
 
 
+RESULT_JSON_VARIABLE = "${DOCTEST_RESULT_JSON}"
+
+
+def switch_is_on(value: Any) -> bool:
+    """Robot Framework truth rules: ``False``, ``No``, ``Off``, ``0``,
+    ``None`` and the empty string (any case) are false, unlike ``bool()``."""
+    from robot.utils import is_truthy
+
+    return is_truthy(value)
+
+
+def robot_variable(name: str, default: Any = None) -> Any:
+    """Value of a Robot variable, or ``default`` when Robot is not running."""
+    try:
+        from robot.libraries.BuiltIn import BuiltIn
+
+        return BuiltIn().get_variable_value(name, default)
+    except Exception:  # RobotNotRunningError and friends: library used from Python
+        return default
+
+
+def result_json_enabled(explicit: Any = None) -> bool:
+    """Whether a comparison writes a sidecar: an explicit library setting wins,
+    otherwise ``${DOCTEST_RESULT_JSON}`` decides when the comparison runs."""
+    if explicit is not None:
+        return switch_is_on(explicit)
+    return switch_is_on(robot_variable(RESULT_JSON_VARIABLE, False))
+
+
+_IMAGE_MAGIC = (b"\x89PNG", b"\xff\xd8\xff", b"II*\x00", b"MM\x00*", b"GIF8", b"BM")
+_FORMAT_HEAD_BYTES = 64 * 1024
+
+
+def document_format(path) -> Optional[str]:
+    """Format of a compared document from its content: ``pdf``, ``image``,
+    ``pcl5``, ``pclxl``, ``ps``, or None when the content is none of these.
+
+    Extensions are not used: spool files are often named ``.prn``, ``.spl`` or
+    have no extension. Print jobs are classified after their PJL prefix.
+    """
+    try:
+        with open(path, "rb") as file:
+            head = file.read(_FORMAT_HEAD_BYTES)
+    except (OSError, TypeError, ValueError):
+        return None
+    if head.startswith(b"%PDF") or (not head.startswith(b"%!") and b"%PDF-" in head[:1024]):
+        return "pdf"
+    if head.startswith(_IMAGE_MAGIC):
+        return "image"
+    from DocTest.PrintJobParsing import split_jobs
+
+    for segment in split_jobs(head):
+        if not segment.data:
+            continue
+        if segment.language == "PCLXL":
+            return "pclxl"
+        if segment.language == "POSTSCRIPT":
+            return "ps"
+        payload = segment.data.lstrip(b"\x00\x04\r\n\t ")
+        # language sniffing falls back to PCL 5 for any bytes: require PJL or an escape sequence
+        if segment.language == "PCL5" and (segment.pjl or payload.startswith(b"\x1b")):
+            return "pcl5"
+        return None
+    return None
+
+
 def ensure_run_manifest(output_directory) -> None:
     """Write ``doctest_results/run.json`` once per run: environment metadata
     for run naming and OCR-parity display in external tooling."""
@@ -93,6 +159,30 @@ class ComparisonResultWriter:
         self.started = datetime.now().isoformat(timespec="seconds")
         self._t0 = time.monotonic()
         self.pages: List[Dict[str, Any]] = []
+        # original URLs of inputs the library downloaded before comparing
+        self.source_urls: Dict[str, Optional[str]] = {}
+
+    def set_source_urls(self, reference: Any = None, candidate: Any = None) -> None:
+        """Remember the URLs of downloaded inputs for the document descriptors."""
+        from DocTest.Downloader import is_url
+
+        self.source_urls = {
+            "reference": str(reference) if reference is not None and is_url(str(reference)) else None,
+            "candidate": str(candidate) if candidate is not None and is_url(str(candidate)) else None,
+        }
+
+    def _descriptor(self, role: str, descriptor: Dict[str, Any]) -> Dict[str, Any]:
+        """Complete a descriptor: drop a missing path, add the detected format
+        and the source URL of a downloaded input."""
+        completed = {key: value for key, value in descriptor.items() if not (key == "path" and value is None)}
+        if "path" in completed and "format" not in completed:
+            detected = document_format(completed["path"])
+            if detected:
+                completed["format"] = detected
+        url = self.source_urls.get(role)
+        if url and "url" not in completed:
+            completed["url"] = url
+        return completed
 
     def save_page_image(self, image, page_number, kind: str) -> Optional[str]:
         """Save a page rendering as lossless PNG.
@@ -127,19 +217,34 @@ class ComparisonResultWriter:
         rel = self.save_page_image(highlighted, page_number, "candidate_with_diff")
         if rel:
             images["candidate_with_diff"] = rel
-        height, width = highlighted.shape[:2]
+        images.update(self.save_thumbnail(highlighted, page_number))
+        return images
+
+    def save_thumbnail(self, image, page_number) -> Dict[str, str]:
+        """Save a small ``thumb`` PNG of ``image``; returns ``{"thumb": path}``."""
+        if image is None:
+            return {}
+        height, width = image.shape[:2]
         if width > THUMB_WIDTH:
             thumb = cv2.resize(
-                highlighted,
+                image,
                 (THUMB_WIDTH, max(1, int(height * THUMB_WIDTH / width))),
                 interpolation=cv2.INTER_AREA,
             )
         else:
-            thumb = highlighted
+            thumb = image
         rel = self.save_page_image(thumb, page_number, "thumb")
-        if rel:
-            images["thumb"] = rel
-        return images
+        return {"thumb": rel} if rel else {}
+
+    def discard(self) -> None:
+        """Remove this writer's sidecar and renderings (a superseded attempt)."""
+        import shutil
+
+        sidecar = self.results_dir / f"{self.uid}.json"
+        if sidecar.is_file():
+            sidecar.unlink()
+        if self.image_dir.is_dir() and self.image_dir.parent == self.results_dir:
+            shutil.rmtree(self.image_dir, ignore_errors=True)
 
     def add_page(
         self,
@@ -189,8 +294,8 @@ class ComparisonResultWriter:
             "name": name,
             "context": context,
             "status": status,
-            "reference": reference,
-            "candidate": candidate,
+            "reference": self._descriptor("reference", reference),
+            "candidate": self._descriptor("candidate", candidate),
             "settings": settings,
             "masks": masks or {},
             "pages": self.pages,

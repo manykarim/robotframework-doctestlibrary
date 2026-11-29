@@ -59,10 +59,23 @@ Dashboard Header
 - **First run**: no baseline exists → the capture becomes the baseline and the test
   passes with a `Baseline created` warning. Review the created files before
   committing.
+- **Missing baselines in CI**: with `on_missing_baseline=fail` (import argument,
+  per call, or `--variable DOCTEST_ON_MISSING_BASELINE:fail`) a missing baseline
+  fails the keyword and nothing is stored, so a mistyped baseline name can never
+  pass. Accepting the result in the [review dashboard](dashboard.md) creates the
+  baseline from the capture; `REFERENCE_RUN` creates it too. The values are
+  `create` (default) and `fail`; a per-call value wins over the import argument,
+  which wins over the variable.
 - **Update flows**: run with `--variable REFERENCE_RUN:True` to overwrite all
-  baselines with fresh captures, or accept individual failures in the
-  [review dashboard](dashboard.md) — accepting promotes the candidate over the
-  baseline file, identical to any other DocTest comparison.
+  baselines with fresh captures (missing ones are created whatever the policy),
+  or accept individual failures in the [review dashboard](dashboard.md) —
+  accepting promotes the candidate over the baseline file, identical to any other
+  DocTest comparison. `REFERENCE_RUN:False` counts as off.
+- **Reviewable baseline events**: with sidecars enabled (`result_json=true` or
+  `--variable DOCTEST_RESULT_JSON:True`), every created, updated or missing
+  baseline writes a sidecar whose `context.baseline` is `created`, `updated` or
+  `missing`, with the capture as its only image. The dashboard lists them with a
+  badge and a filter.
 - Names are sanitized to `[A-Za-z0-9._-]`; they cannot escape the baseline
   directory.
 
@@ -72,6 +85,9 @@ Dashboard Header
   recompared until `retry_timeout` (default `3s`) expires — late-settling pages
   pass, real regressions still fail with the final diff. Tune with
   `retry_timeout=`/`retry_interval=` import parameters, disable with `0`.
+  With sidecars enabled, a keyword call logs one `DOCTEST_RESULT:` for its final
+  attempt; superseded attempts leave no sidecar behind, and the result records
+  `context.attempts`.
 - **Browser Library captures** are taken with `disableAnimations=True` and
   `scale=css`, so animations, transitions and device-pixel-ratio differences
   (retina laptop vs CI runner) do not produce false diffs.
@@ -101,7 +117,9 @@ Compare Page To Baseline    checkout    threshold=0.05
 - **DOM-assisted classification** (`dom_analysis=True`): a semantic DOM snapshot
   (visible elements, roles, labels, values, normalized text) is stored beside each
   baseline and diffed on every comparison — the verdict (`identical` / `changed` +
-  change summary) lands in the sidecar and dashboard. With
+  change summary) lands in the sidecar and dashboard. The capture's own snapshot is
+  stored next to the capture and named in `context.dom_snapshot`, so accepting the
+  comparison in the dashboard updates `{name}.dom.json` too. With
   `accept_rendering_only=True`, a failing pixel comparison whose DOM is unchanged
   (color/style-only difference) **passes with a warning** while the failure stays
   recorded for dashboard review — accept non-important changes without losing the
@@ -205,5 +223,5 @@ cd examples/web-visual && robot web_visual_demo.robot   # run twice: create, the
 
 Import parameters: `baseline_directory`, `web_library` (`Browser`/`SeleniumLibrary`
 to force one when both are loaded), `retry_timeout`, `retry_interval`,
-`split_baselines_by`, plus every
+`split_baselines_by`, `on_missing_baseline` (`create`/`fail`), plus every
 `VisualTest` parameter (`threshold`, `result_json`, `ocr_engine`, …).

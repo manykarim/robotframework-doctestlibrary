@@ -25,7 +25,9 @@ class DiffRegion(BaseModel):
 class DocumentRef(BaseModel):
     model_config = ConfigDict(extra="allow")
 
-    path: str
+    path: Optional[str] = None      # absent when the input was not a file (e.g. a ticket dictionary)
+    url: Optional[str] = None       # source URL of an input downloaded before comparing
+    format: Optional[str] = None    # detected from the content: pdf, image, pcl5, pclxl, ps
     pages: Optional[int] = None
     dpi: Optional[int] = None
 

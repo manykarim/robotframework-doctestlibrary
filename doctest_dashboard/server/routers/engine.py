@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from doctest_dashboard.ingest import asset_token
 from doctest_dashboard.masks import MaskError, validate_pattern_masks
+from doctest_dashboard.review import recompare_refusal
 from doctest_dashboard.server.schemas import (
     MaskPreviewRequest,
     RecompareBatchRequest,
@@ -88,6 +89,9 @@ def _run_recompare(state: AppState, comparison: dict, masks, settings) -> dict:
         validate_pattern_masks(_as_mask_list(masks))
     except MaskError as error:
         raise HTTPException(status_code=422, detail=str(error))
+    refusal = recompare_refusal(comparison)
+    if refusal:
+        raise HTTPException(status_code=409, detail=refusal)
     reference = comparison["reference_path"]
     candidate = comparison["candidate_path"]
     if not reference or not candidate:

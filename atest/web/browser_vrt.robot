@@ -90,3 +90,8 @@ Semantic Change Never Auto Accepted
     Run Keyword And Expect Error    The compared images are different.
     ...    Compare Page To Baseline    browser-dom-sem    dom_analysis=True    accept_rendering_only=True
     Evaluate JavaScript    ${None}    () => document.getElementById('content').firstElementChild.textContent = 'Stable content area with fixed text.'
+
+Mistyped Baseline Name Fails Under The Fail Policy
+    Run Keyword And Expect Error    *Baseline 'browser-demo-pgae' does not exist*
+    ...    Compare Page To Baseline    browser-demo-pgae    on_missing_baseline=fail
+    File Should Not Exist    ${OUTPUT_DIR}${/}baselines${/}browser-demo-pgae.png

@@ -109,7 +109,8 @@ def test_web_keywords_pass_budget_through(tmp_path):
 
     lib = WebVisualTest(baseline_directory=str(tmp_path / "b"), retry_timeout="0")
     lib._adapter = BudgetAdapter()
-    lib._robot_variable = lambda variable, default: str(tmp_path)
+    lib._robot_variable = lambda variable, default: (
+        str(tmp_path) if variable in ("${EXECDIR}", "${OUTPUT_DIR}") else default)
     lib.compare_page_to_baseline("home")
     with pytest.raises(AssertionError):
         lib.compare_page_to_baseline("home")

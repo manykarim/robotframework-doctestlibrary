@@ -49,10 +49,45 @@ def _get_comparison(database: Database, comparison_id: int) -> Dict[str, Any]:
     return comparison
 
 
+def _sidecar_of(comparison: Dict[str, Any]) -> Dict[str, Any]:
+    """The comparison's sidecar as a dict (stored as JSON; already parsed in API payloads)."""
+    value = comparison.get("sidecar_json")
+    if isinstance(value, dict):
+        return value
+    try:
+        return json.loads(value) if value else {}
+    except (TypeError, ValueError):
+        return {}
+
+
+def _nearest_existing(path: Path) -> Path:
+    """The path itself, or its closest ancestor that exists (for a new reference)."""
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    return probe
+
+
 def _paths_for_promotion(config: AppConfig, comparison: Dict[str, Any]) -> tuple:
+    """Validated (reference, candidate) paths, or a ReviewError: 403 outside the
+    roots, 409 when there is nothing promotable (no file, a URL reference,
+    differing formats)."""
+    sidecar = _sidecar_of(comparison)
+    reference_ref = sidecar.get("reference") or {}
+    candidate_ref = sidecar.get("candidate") or {}
+    if reference_ref.get("url"):
+        raise ReviewError(
+            f"The reference was downloaded from {reference_ref['url']}; accept cannot "
+            "replace a remote reference. Update it at its source.",
+            status_code=409)
     reference = comparison["reference_path"]
     candidate = comparison["candidate_path"]
     if not reference or not candidate:
+        if sidecar:
+            raise ReviewError(
+                "There is no reference file to replace: the compared input was not a file "
+                "(for example a ticket dictionary).",
+                status_code=409)
         raise ReviewError(
             "Comparison has no recorded reference/candidate paths "
             "(degraded record — re-run with result_json enabled)",
@@ -63,11 +98,55 @@ def _paths_for_promotion(config: AppConfig, comparison: Dict[str, Any]) -> tuple
         raise ReviewError(f"Candidate file no longer exists: {candidate}", status_code=409)
     if not config.is_within_roots(candidate_path):
         raise ReviewError("Candidate path outside configured roots", status_code=403)
-    # The reference may not exist yet; validate its parent directory instead.
-    probe = reference_path if reference_path.exists() else reference_path.parent
-    if not config.is_within_roots(probe):
+    # The reference may not exist yet (a missing baseline, maybe in a new split
+    # directory): validate the closest existing ancestor instead.
+    if not config.is_within_roots(_nearest_existing(reference_path)):
         raise ReviewError("Reference path outside configured roots", status_code=403)
+    reference_format = reference_ref.get("format") if reference_path.exists() else None
+    candidate_format = candidate_ref.get("format")
+    if reference_format and candidate_format and reference_format != candidate_format:
+        raise ReviewError(
+            f"The reference is a {reference_format} document and the candidate a {candidate_format} "
+            f"document; a {candidate_format} file cannot replace a {reference_format} reference.",
+            status_code=409)
     return reference_path, candidate_path
+
+
+def _promote_dom_snapshot(config: AppConfig, comparison: Dict[str, Any], reference_path: Path) -> None:
+    """Copy the capture's DOM snapshot of a web comparison next to the accepted
+    baseline (``<name>.dom.json``), where the web keywords read it."""
+    sidecar = _sidecar_of(comparison)
+    relative = (sidecar.get("context") or {}).get("dom_snapshot")
+    if not relative or not comparison["sidecar_path"]:
+        return
+    snapshot = Path(relative)
+    if not snapshot.is_absolute():
+        # sidecars live in {OUTPUT_DIR}/doctest_results/; their paths are relative to OUTPUT_DIR
+        snapshot = Path(comparison["sidecar_path"]).parent.parent / snapshot
+    if snapshot.is_file() and config.is_within_roots(snapshot):
+        shutil.copyfile(snapshot, reference_path.with_suffix(".dom.json"))
+
+
+
+
+VISUAL_LIBRARIES = ("DocTest.VisualTest", "DocTest.WebVisualTest")
+
+
+def recompare_refusal(comparison: Dict[str, Any]) -> Optional[str]:
+    """Why a comparison cannot be recompared, or None when it can: only visual
+    image comparisons with page records and an existing reference qualify."""
+    sidecar = _sidecar_of(comparison)
+    if not sidecar:
+        return "Recompare needs a result sidecar (re-run with result_json enabled)."
+    if sidecar.get("library") not in VISUAL_LIBRARIES or not sidecar.get("pages"):
+        return (f"{sidecar.get('keyword') or 'This comparison'} is not a visual image comparison; "
+                "recompare only re-runs image comparisons.")
+    if (sidecar.get("context") or {}).get("baseline"):
+        return "This result records a baseline event; there is no comparison to re-run."
+    reference = comparison.get("reference_path")
+    if not reference or not Path(reference).is_file():
+        return "The reference file does not exist."
+    return None
 
 
 def is_document_artifact(path: Optional[str]) -> bool:
@@ -87,6 +166,7 @@ def accept_comparison(
     prev_hash = _sha256(reference_path)
     reference_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(candidate_path, reference_path)
+    _promote_dom_snapshot(config, comparison, reference_path)
     new_hash = _sha256(reference_path)
     database.insert_decision(
         action="accept", actor=actor, reason=reason,
