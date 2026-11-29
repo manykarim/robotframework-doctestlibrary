@@ -71,4 +71,4 @@
 ## 6. Integration
 
 - [x] 6.1 Run the full unit and acceptance suites on Windows and in the Linux CI image, one at a time. Then ingest the real `atest` output, covering web, print jobs, PDFs and images, into a fresh dashboard. Verify: every DocTest comparison keyword in that run appears as a comparison with no unexpected degraded rows, and `doctest-dashboard gate` reports the expected count.
-- [ ] 6.2 Validate the change with `openspec validate review-result-coverage --strict`, and get CI to pass on the pull request.
+- [x] 6.2 Validate the change with `openspec validate review-result-coverage --strict`, and get CI to pass on the pull request.
