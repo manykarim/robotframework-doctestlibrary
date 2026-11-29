@@ -7,6 +7,7 @@ false-pass cases of the print-job keywords (see the OpenSpec change
     python utest/testdata/printjobs/make_fixtures.py
 """
 
+import struct
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -38,11 +39,11 @@ def feature(key, option, code=b"% feature code"):
     return b"%%BeginFeature: *" + key + b" " + option + b"\n" + code + b"\n%%EndFeature\n"
 
 
-def ps_text(*pages, extra=None):
-    """A PostScript job showing lines of Helvetica text; ``extra`` maps page numbers to extra code."""
+def ps_text(*pages, extra=None, font=b"Helvetica"):
+    """A PostScript job showing lines of text in a named font; ``extra`` maps page numbers to extra code."""
     out = [b"%!PS-Adobe-3.0", b"%%Pages: " + str(len(pages)).encode(), b"%%EndComments"]
     for number, lines in enumerate(pages, start=1):
-        out += [b"%%Page: " + b"%d %d" % (number, number), b"/Helvetica findfont 12 scalefont setfont"]
+        out += [b"%%Page: " + b"%d %d" % (number, number), b"/" + font + b" findfont 12 scalefont setfont"]
         y = 760
         for line in lines:
             escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").encode("latin-1")
@@ -77,12 +78,17 @@ def pcl_raster_text(word, scale=16):
     return body + E + b"*rB" + b"\x0c" + E + b"E"
 
 
-def ps_type3_text(text):
-    """A PostScript job showing ``text`` with a Type3 bitmap font whose glyph names are honest."""
+def ps_type3_text(text, names=None):
+    """A PostScript job showing ``text`` with a Type3 bitmap font of block letters.
+
+    ``names`` maps letters to the glyph names the font gives them; by default
+    each glyph is named after its letter (honest names).
+    """
+    names = names or {letter: letter for letter in BLOCK_LETTERS}
     glyphs = " ".join(
-        f"/{name} <{''.join(f'{sum(1 << (7 - k) for k, c in enumerate(row) if c == chr(35)):02X}' for row in rows)}> def"
-        for name, rows in sorted(BLOCK_LETTERS.items()))
-    encoding = " ".join(f"Encoding {ord(name)} /{name} put" for name in sorted(BLOCK_LETTERS))
+        f"/{names[letter]} <{''.join(f'{sum(1 << (7 - k) for k, c in enumerate(row) if c == chr(35)):02X}' for row in rows)}> def"
+        for letter, rows in sorted(BLOCK_LETTERS.items()))
+    encoding = " ".join(f"Encoding {ord(letter)} /{names[letter]} put" for letter in sorted(BLOCK_LETTERS))
     return ("%!PS-Adobe-3.0\n%%Pages: 1\n%%EndComments\n"
             "/BlockFont 10 dict begin /FontType 3 def /FontMatrix [0.1 0 0 0.1 0 0] def /FontBBox [0 0 5 7] def\n"
             "/Encoding 256 array def 0 1 255 { Encoding exch /.notdef put } for\n"
@@ -95,6 +101,61 @@ def ps_type3_text(text):
             "currentdict end /BlockFont exch definefont pop\n"
             f"%%Page: 1 1\n/BlockFont findfont 40 scalefont setfont 72 700 moveto ({text}) show showpage\n"
             "%%EOF\n").encode("ascii")
+
+
+def pcl5_softfont_text(text, scale=10):
+    """A PCL 5 page printing ``text`` with a bitmap soft font of block letters.
+
+    Like Windows drivers, the font numbers its characters in order of first
+    use and every glyph is positioned on its own.
+    """
+    codes = {}
+    for ch in text:
+        if ch != " " and ch not in codes:
+            codes[ch] = 33 + len(codes)
+    width, height, advance = 5 * scale, 7 * scale, 6 * scale
+    header = bytearray(64)
+    struct.pack_into(">HBB", header, 0, 64, 0, 2)                 # size, format 0 (bitmap), 8-bit font
+    struct.pack_into(">HHH", header, 6, height, advance, height)  # baseline, cell width, cell height
+    header[13] = 1                                                # proportional
+    struct.pack_into(">HH", header, 16, 4 * advance, 4 * height)  # pitch, height (quarter dots)
+    header[48:64] = b"Block letters   "
+    body = E + b"E" + E + b"&l26A" + E + b"*c1D" + E + b")s64W" + bytes(header)
+    for ch, code in codes.items():
+        rows = []
+        for row in BLOCK_LETTERS[ch]:
+            bits = [c == "#" for c in row for _ in range(scale)]
+            packed = bytes(sum(1 << (7 - k) for k in range(8) if i + k < len(bits) and bits[i + k])
+                           for i in range(0, len(bits), 8))
+            rows += [packed] * scale
+        descriptor = struct.pack(">BBBBBBhhHHh", 4, 0, 14, 1, 0, 0, 0, height, width, height, 4 * advance)
+        data = b"".join(rows)
+        body += E + b"*c%dE" % code + E + b"(s%dW" % (len(descriptor) + len(data)) + descriptor + data
+    body += E + b"(1X"
+    x = 300
+    for ch in text:
+        if ch != " ":
+            body += E + b"*p%dx600Y" % x + bytes([codes[ch]])
+        x += advance
+    return body + b"\x0c" + E + b"E"
+
+
+def pclxl_resident_font_job(font_name, text):
+    """A one-page PCL XL job that selects a printer-resident font by name and prints ``text`` with it."""
+    def attr(attribute):
+        return bytes([0xF8, attribute])
+
+    def ubyte_array(values):
+        return bytes([0xC8, 0xC1]) + struct.pack("<H", len(values)) + bytes(values)
+
+    session = b"\xc0\x00\xf8\x86" b"\xd1\x58\x02\x58\x02\xf8\x89" b"\xc0\x00\xf8\x8f" b"\x41"
+    page = b"\xc0\x00" + attr(0x28) + b"\xc0\x02" + attr(0x25) + b"\x43"
+    set_font = (ubyte_array(font_name.ljust(16).encode("latin-1")) + attr(0xA8) + b"\xc5" + struct.pack("<f", 40.0)
+                + attr(0xA6) + b"\xc1" + struct.pack("<H", 629) + attr(0xAA) + b"\x6f")
+    cursor = b"\xd1" + struct.pack("<HH", 600, 1200) + attr(0x4C) + b"\x6b"
+    show = ubyte_array(text.encode("latin-1")) + attr(0xAB) + b"\xa8"
+    return (UEL + b"@PJL ENTER LANGUAGE=PCLXL\r\n" + b") HP-PCL XL;2;0\n" + session + page + set_font + cursor + show
+            + b"\x44" + b"\x42" + UEL)
 
 
 def pdf_text(*pages):
@@ -262,6 +323,15 @@ def main(out_dir=HERE):
     xl_session = (b") HP-PCL XL;2;0\n" b"\xc0\x00\xf8\x86" b"\xd1\x58\x02\x58\x02\xf8\x89" b"\xc0\x00\xf8\x8f"
                   b"\x41" b"\xc0\x00\xf8\x28\xc0\x02\xf8\x25\x43" b"\x44" b"\x42")
     write("content_two_jobs.pcl", pjl() + pcl5(b"Page one") + UEL + pjl(language=b"PCLXL") + xl_session + UEL)
+
+    # --- fonts and languages (print-job-fonts-and-languages) ----------------
+    # at this size MuPDF infers spaces between the separately positioned glyphs
+    write("content_softfont_positioned.pcl", pcl5_softfont_text("STATE TASTE TEST SEAT EAST", scale=4))
+    # Cyrillic glyph names on shapes that look like Latin letters: OCR in English cannot confirm them
+    write("content_type3_cyrillic.ps", ps_type3_text("TASTE TEST", {"A": "uni0410", "E": "uni0415",
+                                                                    "S": "uni0421", "T": "uni0422"}))
+    write("content_missing_font.ps", ps_text(["Invoice 2026-0815", "Total: 214.68"], font=b"Calibri"))
+    write("content_pclxl_resident_futura.pcl", pclxl_resident_font_job("Futura", "Invoice 214.68"))
 
 
 if __name__ == "__main__":

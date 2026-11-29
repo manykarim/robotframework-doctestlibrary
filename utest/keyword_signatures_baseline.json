@@ -53,7 +53,8 @@
       "ignore_patterns=None",
       "case_sensitive=True",
       "similarity=1.0",
-      "font_dirs=None"
+      "font_dirs=None",
+      "ocr_language=None"
     ],
     "Compare Print Job Tickets": [
       "reference",
@@ -69,7 +70,8 @@
     ],
     "Convert Print Job To Pdf": [
       "print_job",
-      "output=None"
+      "output=None",
+      "font_dirs=None"
     ],
     "Get Pcl Print Job": [
       "filename"
@@ -79,6 +81,11 @@
     ],
     "Get Print Job Content": [
       "print_job",
+      "font_dirs=None",
+      "ocr_language=None"
+    ],
+    "Get Print Job Fonts": [
+      "print_job",
       "font_dirs=None"
     ],
     "Get Print Job Text": [
@@ -87,7 +94,8 @@
       "assertion_operator=None",
       "assertion_expected=None",
       "message=None",
-      "font_dirs=None"
+      "font_dirs=None",
+      "ocr_language=None"
     ],
     "Get Print Job Ticket": [
       "print_job",
@@ -102,7 +110,8 @@
       "*expected",
       "page=None",
       "regex=False",
-      "font_dirs=None"
+      "font_dirs=None",
+      "ocr_language=None"
     ],
     "Print Job Ticket Should Contain": [
       "print_job",

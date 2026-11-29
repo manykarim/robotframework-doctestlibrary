@@ -162,3 +162,24 @@ Get Print Job Content assigns pages to jobs
     Should Be Equal As Integers    ${content}[page_count]    2
     Should Be Equal As Integers    ${content}[pages][1][job]    1
     Should Be Equal    ${content}[pages][0][method]    direct
+
+Get Print Job Fonts reports a font the renderer substitutes
+    ${fonts}    Get Print Job Fonts    ${PJ_DIR}/content_missing_font.ps
+    Should Be Equal    ${fonts}[0][name]    Calibri
+    Should Be Equal    ${fonts}[0][status]    substituted
+    Should Contain    ${fonts}[0][detail]    rendered with
+
+Get Print Job Fonts names a printer font the renderer lacks
+    ${fonts}    Get Print Job Fonts    ${PJ_DIR}/content_pclxl_resident_futura.pcl
+    Should Be Equal    ${fonts}[0][name]    Futura
+    Should Be Equal    ${fonts}[0][status]    missing
+    Run Keyword And Expect Error    *printer font(s) 'Futura'*    Get Print Job Text    ${PJ_DIR}/content_pclxl_resident_futura.pcl
+
+Get Print Job Text keeps a Cyrillic text layer with English OCR
+    Get Print Job Text    ${PJ_DIR}/content_type3_cyrillic.ps    None    ==    ТАСТЕ ТЕСТ
+
+Get Print Job Text of glyphs positioned one by one
+    Get Print Job Text    ${PJ_DIR}/content_softfont_positioned.pcl    None    ==    STATE TASTE TEST SEAT EAST
+
+Get Print Job Text rejects a malformed OCR language
+    Run Keyword And Expect Error    *'deu;rm' is not a valid OCR language*    Get Print Job Text    ${PJ_DIR}/content_date_a.ps    ocr_language=deu;rm

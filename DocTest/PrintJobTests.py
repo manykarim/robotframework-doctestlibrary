@@ -14,6 +14,7 @@ from robot.utils import is_truthy
 from DocTest.Downloader import is_url, download_file_from_url
 from DocTest.PrintJobContent import (coloured_pages, compare_text, convert_print_job, ink_coverage,
                                      ink_differences, read_contents, text_contains, warn_on_renderer_mismatch)
+from DocTest.PrintJobFonts import read_fonts
 from DocTest.PrintJobParsing import count_postscript_pages, read_pcl_pages, read_postscript
 from DocTest.PrintJobTicket import read_ticket, ticket_differences, ticket_mismatches
 
@@ -464,7 +465,8 @@ def _string_list(value) -> List[str]:
 @keyword
 def get_print_job_text(print_job, page: Optional[int] = None,
                        assertion_operator: Optional[AssertionOperator] = None, assertion_expected: Any = None,
-                       message: Optional[str] = None, font_dirs: Union[List[str], str, None] = None):
+                       message: Optional[str] = None, font_dirs: Union[List[str], str, None] = None,
+                       ocr_language: Optional[str] = None):
     """Returns the text of a PCL 5, PCL XL or PostScript job (or a PDF), optionally asserting it.
 
     ``print_job`` is a print file (local path or url). The text is returned
@@ -479,11 +481,25 @@ def get_print_job_text(print_job, page: Optional[int] = None,
     - ``font_match``: PCL XL TrueType fonts identified by their character
       widths against installed fonts and the fonts in ``font_dirs``;
     - ``glyph_vote``: each glyph shape mapped to a character by OCR majority vote;
-    - ``ocr``: whole-page OCR, for pages without a usable text layer.
+    - ``ocr``: whole-page OCR, for pages without a usable text layer and for
+      pages in scripts glyph voting cannot decode (Chinese, Japanese, Hebrew,
+      Arabic, Indic scripts, Thai, ...).
 
     `Get Print Job Content` reports the method and a confidence per page.
     Decoding with OCR needs Tesseract; without it such pages fail with an
     error instead of returning undecoded characters.
+
+    Right-to-left lines are returned in logical order, and combining marks
+    stay with their letters. A warning is logged when a font limits the result,
+    for example a downloaded font no installed font matches (see
+    `Get Print Job Fonts`).
+
+    ``ocr_language`` is the language OCR reads, as Tesseract language codes
+    joined by ``+`` (default ``eng``), for example ``deu``, ``deu+eng``,
+    ``fra``, ``rus`` or ``chi_sim``. A model that is not installed is
+    downloaded once into a cache (see the library documentation, section
+    "Print job text in other languages"); set ``DOCTEST_OCR_DOWNLOAD=0`` to
+    forbid downloads.
 
     ``assertion_operator`` and ``assertion_expected`` check the text with the
     library's assertion operators (``==``, ``contains``, ``matches``, ...).
@@ -492,21 +508,32 @@ def get_print_job_text(print_job, page: Optional[int] = None,
     | ${text}    `Get Print Job Text`    invoice.pcl
     | `Get Print Job Text`    invoice.pcl    1    contains    Total
     | `Get Print Job Text`    invoice.pcl    font_dirs=${CURDIR}/fonts
+    | `Get Print Job Text`    rechnung.pcl    assertion_operator=contains    assertion_expected=Größe    ocr_language=deu
     """
-    content = read_contents([_local(print_job)], _string_list(font_dirs))[0]
+    content = read_contents([_local(print_job)], _string_list(font_dirs), ocr_language=ocr_language)[0]
     text = content.text(int(page) if page is not None else None)
     return verify_assertion(text, assertion_operator, assertion_expected, message or "")
 
 
 @keyword
 def print_job_should_contain_text(print_job, *expected: str, page: Optional[int] = None, regex: bool = False,
-                                  font_dirs: Union[List[str], str, None] = None):
+                                  font_dirs: Union[List[str], str, None] = None, ocr_language: Optional[str] = None):
     """Checks that the text of a print job contains every expected string.
 
     The text is read as in `Get Print Job Text`, with whitespace collapsed.
     Without ``page`` every expected string may be on any page; with ``page``
     it must be on that page. With ``regex=True`` the expected values are
     regular expressions. The keyword fails naming every value not found.
+    Spaces next to Chinese or Japanese characters are ignored, and
+    compatibility characters (ligatures, presentation forms) match their
+    plain characters.
+
+    ``ocr_language`` is the language OCR reads, as Tesseract language codes
+    joined by ``+`` (default ``eng``), for example ``deu``, ``deu+eng``,
+    ``fra``, ``rus`` or ``chi_sim``. A model that is not installed is
+    downloaded once into a cache (see the library documentation, section
+    "Print job text in other languages"); set ``DOCTEST_OCR_DOWNLOAD=0`` to
+    forbid downloads.
 
     Examples:
     | `Print Job Should Contain Text`    invoice.pcl    Invoice    Total
@@ -514,7 +541,7 @@ def print_job_should_contain_text(print_job, *expected: str, page: Optional[int]
     """
     if not expected:
         raise ValueError("Name at least one expected text.")
-    content = read_contents([_local(print_job)], _string_list(font_dirs))[0]
+    content = read_contents([_local(print_job)], _string_list(font_dirs), ocr_language=ocr_language)[0]
     missing = text_contains(content, expected, int(page) if page is not None else None, is_truthy(regex))
     if missing:
         where = f"page {page} of " if page is not None else ""
@@ -524,7 +551,7 @@ def print_job_should_contain_text(print_job, *expected: str, page: Optional[int]
 @keyword
 def compare_print_job_text(reference, candidate, ignore_patterns: Union[List[str], str, None] = None,
                            case_sensitive: bool = True, similarity: float = 1.0,
-                           font_dirs: Union[List[str], str, None] = None):
+                           font_dirs: Union[List[str], str, None] = None, ocr_language: Optional[str] = None):
     """Compares the text of two print jobs page by page.
 
     ``reference`` and ``candidate`` are PCL 5, PCL XL or PostScript jobs or
@@ -541,7 +568,16 @@ def compare_print_job_text(reference, candidate, ignore_patterns: Union[List[str
     lines are dropped. Lines matching any regular expression in
     ``ignore_patterns`` are dropped on both sides. ``case_sensitive=False``
     ignores letter case. A page pair whose similarity ratio (0..1) is at least
-    ``similarity`` counts as equal (default ``1``: exact).
+    ``similarity`` counts as equal (default ``1``: exact). Spaces next to
+    Chinese or Japanese characters are ignored, and compatibility characters
+    are compared as their plain characters.
+
+    ``ocr_language`` is the language OCR reads, as Tesseract language codes
+    joined by ``+`` (default ``eng``), for example ``deu``, ``deu+eng``,
+    ``fra``, ``rus`` or ``chi_sim``. A model that is not installed is
+    downloaded once into a cache (see the library documentation, section
+    "Print job text in other languages"); set ``DOCTEST_OCR_DOWNLOAD=0`` to
+    forbid downloads.
 
     The keyword fails with the differing lines, e.g. ``page 2: - Total: 12.00``
     and ``page 2: + Total: 13.00``, each page's similarity and decoding method,
@@ -554,7 +590,8 @@ def compare_print_job_text(reference, candidate, ignore_patterns: Union[List[str
     """
     reference_path, candidate_path = _local(reference), _local(candidate)
     warn_on_renderer_mismatch(reference_path, candidate_path)
-    ref_content, cand_content = read_contents([reference_path, candidate_path], _string_list(font_dirs))
+    ref_content, cand_content = read_contents([reference_path, candidate_path], _string_list(font_dirs),
+                                              ocr_language=ocr_language)
     robot_logger.info("Reference text:\n" + ref_content.text().replace("\f", "\n--- page break ---\n"))
     robot_logger.info("Candidate text:\n" + cand_content.text().replace("\f", "\n--- page break ---\n"))
     report = compare_text(ref_content, cand_content, _string_list(ignore_patterns), is_truthy(case_sensitive),
@@ -567,7 +604,8 @@ def compare_print_job_text(reference, candidate, ignore_patterns: Union[List[str
 
 
 @keyword
-def get_print_job_content(print_job, font_dirs: Union[List[str], str, None] = None):
+def get_print_job_content(print_job, font_dirs: Union[List[str], str, None] = None,
+                          ocr_language: Optional[str] = None):
     """Returns the content of a print job page by page, as a dictionary.
 
     - ``source``, ``renderer``, ``renderer_version``, ``page_count``
@@ -583,15 +621,24 @@ def get_print_job_content(print_job, font_dirs: Union[List[str], str, None] = No
     can be used to find pages again in another job. They depend on the renderer
     version.
 
+    ``ocr_language`` is the language OCR reads, as Tesseract language codes
+    joined by ``+`` (default ``eng``), for example ``deu``, ``deu+eng``,
+    ``fra``, ``rus`` or ``chi_sim``. A model that is not installed is
+    downloaded once into a cache (see the library documentation, section
+    "Print job text in other languages"); set ``DOCTEST_OCR_DOWNLOAD=0`` to
+    forbid downloads.
+
     Example:
     | ${content}    `Get Print Job Content`    statement.pcl
     | Should Be Equal    ${content}[pages][0][method]    direct
     """
-    return read_contents([_local(print_job)], _string_list(font_dirs), fingerprints=True, ink=True)[0].as_dict()
+    return read_contents([_local(print_job)], _string_list(font_dirs), fingerprints=True, ink=True,
+                         ocr_language=ocr_language)[0].as_dict()
 
 
 @keyword
-def convert_print_job_to_pdf(print_job, output: Optional[str] = None):
+def convert_print_job_to_pdf(print_job, output: Optional[str] = None,
+                             font_dirs: Union[List[str], str, None] = None):
     """Converts a PCL or PostScript job to PDF and returns the PDF's path.
 
     The conversion is reproducible: the same job converted with the same
@@ -602,6 +649,10 @@ def convert_print_job_to_pdf(print_job, output: Optional[str] = None):
     ``output`` is the path of the PDF. By default it is ``<stem>.pdf`` in the
     Robot Framework output directory.
 
+    ``font_dirs`` are folders where Ghostscript looks for fonts a PostScript
+    job names without including them; without them such fonts are rendered
+    with a substitute (see `Get Print Job Fonts`).
+
     Example:
     | ${pdf}    `Convert Print Job To Pdf`    invoice.pcl
     | `Compare Pdf Documents`    reference.pdf    ${pdf}    compare=text
@@ -609,7 +660,7 @@ def convert_print_job_to_pdf(print_job, output: Optional[str] = None):
     source = Path(_local(print_job))
     if source.suffix.lower() == ".pdf":
         raise AssertionError(f"{source} is already a PDF document.")
-    conversion = convert_print_job(source)
+    conversion = convert_print_job(source, font_dirs=_string_list(font_dirs))
     if output is None:
         try:
             output_dir = BuiltIn().get_variable_value("${OUTPUT_DIR}", os.getcwd())
@@ -620,6 +671,50 @@ def convert_print_job_to_pdf(print_job, output: Optional[str] = None):
     shutil.copyfile(conversion.pdf, output)
     robot_logger.info(f"Converted {source} to {output} ({conversion.page_count} page(s)).")
     return str(output)
+
+
+@keyword
+def get_print_job_fonts(print_job, font_dirs: Union[List[str], str, None] = None):
+    """Returns the fonts a print job (or PDF) uses, with how each is resolved, as a list of dictionaries.
+
+    Each entry has:
+    - ``name``: the font's name in the job (for fonts a Windows driver
+      includes, the original font name; downloaded PCL fonts are often only
+      numbered, such as ``F0``);
+    - ``origin``: ``embedded`` (included in the job), ``downloaded`` (a PCL
+      soft font or PCL XL font), ``resident`` (a printer font selected by
+      name or typeface number) or ``referenced`` (a PostScript font named but
+      not included);
+    - ``format``: ``Type 1``, ``Type 3``, ``Type 42``, ``TrueType``, ``bitmap``, ...;
+    - ``glyphs``: the number of downloaded glyphs, where known;
+    - ``status``:
+      - ``available``: rendered and decoded as the job intends;
+      - ``substituted``: rendered with another font, so the output differs from a printer that has the font;
+      - ``missing``: the renderer could not render it;
+      - ``identified``: a downloaded font matched to an installed font, so its text is exact;
+      - ``unidentified``: a downloaded font no installed font matches, so its text is read with OCR;
+    - ``detail``: what the status rests on (the substitute, the matched font files, or why a font is unidentified);
+    - ``hint``: what to do about a font whose status limits rendering or
+      text, for example the folder of an installed font to pass as
+      ``font_dirs``; empty otherwise.
+
+    ``font_dirs`` are folders with additional fonts. They are used to render
+    PostScript jobs and to identify downloaded PCL XL fonts.
+
+    Arial, Times New Roman, Courier New, Verdana, Georgia and Trebuchet MS are
+    freely available as the Microsoft core fonts, which makes the text of
+    Windows PCL XL jobs exact on Linux too.
+
+    Examples:
+    | ${fonts}    `Get Print Job Fonts`    invoice.ps
+    | FOR    ${font}    IN    @{fonts}
+    |     Should Not Be Equal    ${font}[status]    substituted    ${font}[name]: ${font}[hint]
+    | END
+    """
+    fonts = [entry.as_dict() for entry in read_fonts(_local(print_job), _string_list(font_dirs))]
+    robot_logger.info("Fonts of " + str(print_job) + ":\n" + "\n".join(
+        f"{f['name']} ({f['origin']}, {f['format'] or '-'}): {f['status']} - {f['detail']}" for f in fonts))
+    return fonts
 
 
 @keyword

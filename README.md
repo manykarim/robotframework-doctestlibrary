@@ -807,6 +807,59 @@ A failing text comparison lists the changed lines, e.g. `page 2: - Total: 12.00`
 
 It also returns the renderer and its version. Every render logs the renderer version, and comparing a job with a PDF made by another Ghostscript version logs a warning, because renderer versions can differ in output. Fingerprints depend on the renderer version too.
 
+#### Print job text in other languages
+
+OCR reads English unless told otherwise. Pass `ocr_language` with the Tesseract language codes of the document, joined by `+` for several languages:
+
+```RobotFramework
+*** Test Cases ***
+German invoice
+    Print Job Should Contain Text    rechnung.pcl    Größe    Summe 214,68 €    ocr_language=deu
+
+Mixed languages
+    Compare Print Job Text    reference.pcl    candidate.pcl    ocr_language=deu+fra+eng
+
+Chinese statement
+    Get Print Job Text    statement.ps    assertion_operator=contains    assertion_expected=合计    ocr_language=chi_sim
+```
+
+Languages and scripts:
+- **Which code to use:** the language alone (`deu`) reads best. Add `+eng` when the document mixes in English.
+- **Missing models:** a model that is not installed for Tesseract is downloaded once into a cache. It comes from a pinned commit of [tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) and is verified against SHA-256 checksums shipped with the library.
+  - The cache is `%LOCALAPPDATA%\DocTest\tessdata` on Windows and `~/.cache/doctest/tessdata` elsewhere. Set `DOCTEST_TESSDATA_DIR` to use another folder.
+  - Set `DOCTEST_OCR_DOWNLOAD=0` to forbid downloads, for example in offline CI. Then install the models instead (`apt install tesseract-ocr-deu`, or copy `deu.traineddata` into Tesseract's `tessdata` folder). A missing model fails the keyword with an error naming it.
+- **Right-to-left text:** Hebrew and Arabic lines are returned in logical order.
+- **Combining marks:** Thai and Indic marks stay with their letters.
+- **CJK spacing:** no spaces are inserted between Chinese or Japanese characters, and comparisons ignore spaces next to them.
+- **OCR method:** pages in scripts glyph voting cannot decode (Chinese, Japanese, Hebrew, Arabic, Indic scripts, Thai) are read by whole-page OCR.
+- **Wrong language warning:** a page read with English OCR at low confidence logs a warning suggesting `ocr_language`.
+
+#### Fonts of print jobs
+
+`Get Print Job Fonts` lists the fonts a job uses and whether each renders and decodes faithfully:
+
+```RobotFramework
+*** Test Cases ***
+All fonts are available
+    ${fonts}    Get Print Job Fonts    statement.ps    font_dirs=${CURDIR}/fonts
+    FOR    ${font}    IN    @{fonts}
+        Should Not Be Equal    ${font}[status]    substituted    ${font}[name]: ${font}[hint]
+    END
+```
+
+Each entry has a `name`, `origin`, `format`, `status`, `detail` and `hint`. The cases that need action:
+- **`substituted`:** a PostScript job names a font it does not include, and Ghostscript cannot find it. Ghostscript renders the text with a substitute, for example Courier instead of Calibri, so pixel comparisons against a real printer differ.
+  - Pass the folder containing the font as `font_dirs` (also accepted by the text keywords and `Convert Print Job To Pdf`).
+  - The hint names the installed font file when there is one. Ghostscript does not always find installed fonts by itself.
+- **`unidentified`:** a PCL XL driver downloaded a TrueType font that no installed font matches, so its text is read with OCR instead of exactly.
+  - Install the font the document was printed with, or pass its folder as `font_dirs`.
+  - Arial, Times New Roman, Verdana, Georgia and Trebuchet MS from the free Microsoft core fonts (`ttf-mscorefonts-installer`) decode Windows driver output exactly on Linux, in every tested language.
+  - Liberation Sans/Serif only decode ASCII text this way. Calibri, Cambria, Segoe UI and Tahoma need the original fonts.
+  - Monospace fonts cannot be identified by their widths.
+- **`missing`:** a PCL XL job selects a printer-resident font GhostPCL does not have. Rendering fails with an error naming the font.
+
+The text keywords log the same hints as warnings when a font limits the result.
+
 ### Using pabot to run tests in parallel
 
 Document Testing can be run in parallel using [pabot](https://pabot.org/).  

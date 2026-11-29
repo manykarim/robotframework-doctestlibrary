@@ -20,7 +20,11 @@ the first method of this chain that can decode it:
    vote. One table is shared by the jobs of a comparison, so identical shapes
    decode identically in both.
 4. ``ocr``: whole-page OCR, in the best-reading orientation, for pages without
-   a usable text layer.
+   a usable text layer, and for pages in scripts that glyph voting cannot
+   decode (CJK, right-to-left, Indic, Thai and similar).
+
+OCR uses the call's language (``OcrSettings``); missing language models are
+provisioned by ``DocTest.TesseractModels``.
 """
 
 import atexit
@@ -49,6 +53,15 @@ from DocTest.DocumentRepresentation import (
     run_print_job_renderer,
     structural_pcl_page_count,
 )
+from DocTest.TesseractModels import (
+    DEFAULT_LANGUAGE,
+    PAGE_OCR_SCRIPTS,
+    char_script,
+    ensure_models,
+    language_scripts,
+    parse_language,
+    tesseract_environment,
+)
 from DocTest.PrintJobParsing import (
     XL_BEGIN_PAGE,
     XL_EMBEDDED_DATA,
@@ -74,7 +87,6 @@ VOTE_DPI = 300
 ORIENTATION_DPI = 100
 FINGERPRINT_DPI = 36
 MONOCHROME_DPI = 72
-TESSERACT_LANG = "eng"
 CLAIM_AGREEMENT = 0.9          # share of OCR votes that must confirm a claimed encoding
 CLAIM_MIN_VOTES = 12           # votes needed before a claimed encoding is decided
 SETTLED_VOTES = 3              # votes after which a glyph shape needs no more OCR
@@ -87,6 +99,46 @@ COLOUR_PIXEL_SHARE = 0.0001    # share of coloured pixels above which a page is 
 
 class OcrUnavailableError(AssertionError):
     """A page needs OCR, but Tesseract cannot be run."""
+
+
+@dataclass
+class OcrSettings:
+    """The OCR language of one call; its models are provisioned when OCR is first needed."""
+    language: str = DEFAULT_LANGUAGE
+    tessdata: Optional[str] = None
+    prepared: bool = False
+
+    @classmethod
+    def for_language(cls, language: Optional[str]) -> "OcrSettings":
+        return cls(parse_language(language))
+
+    def prepare(self) -> None:
+        if not self.prepared:
+            try:
+                self.tessdata = ensure_models(self.language)
+            except (FileNotFoundError, PermissionError) as exc:
+                raise OcrUnavailableError(f"Tesseract could not be started: {exc}") from exc
+            self.prepared = True
+
+    @property
+    def scripts(self):
+        return language_scripts(self.language)
+
+    @property
+    def page_ocr(self) -> bool:
+        """True when the language reads a script that glyph voting cannot decode."""
+        return bool(self.scripts & PAGE_OCR_SCRIPTS)
+
+
+def _image_to_data(image: np.ndarray, psm: int, ocr: OcrSettings) -> Dict[str, list]:
+    """Tesseract word data of an image in the call's language."""
+    ocr.prepare()
+    try:
+        with tesseract_environment(ocr.tessdata):
+            return pytesseract.image_to_data(image, lang=ocr.language, config=f"--psm {psm} --oem 1",
+                                             output_type=pytesseract.Output.DICT)
+    except pytesseract.TesseractNotFoundError as exc:
+        raise OcrUnavailableError(str(exc)) from exc
 
 
 # --------------------------------------------------------------------------
@@ -106,6 +158,8 @@ class Conversion:
     pdf: Path
     renderer: Optional[Renderer]
     page_count: int
+    log: str = ""                # the renderer's output (font loading and substitution messages)
+    font_dirs: Tuple[str, ...] = ()
 
 
 def renderer_for(path: Path) -> Optional[Renderer]:
@@ -126,12 +180,15 @@ def renderer_for(path: Path) -> Optional[Renderer]:
     raise AssertionError(f"{path} is not a print job (.pcl, .ps) or a PDF file.")
 
 
-def _renderer_args(renderer: Renderer, paper: str, device: str, output: str, source: Path) -> List[str]:
+def _renderer_args(renderer: Renderer, paper: str, device: str, output: str, source: Path,
+                   font_dirs: Sequence[str] = ()) -> List[str]:
     args = [renderer.command]
     if renderer.name == "GhostPCL":
         args.append(f"-J@PJL DEFAULT PAPER={paper.upper()}")
     else:
         args += ["-dSAFER", f"-sPAPERSIZE={paper.lower()}"]
+        if font_dirs:   # fonts the job names but does not include are looked up here by PostScript name
+            args.append("-sFONTPATH=" + os.pathsep.join(str(d) for d in font_dirs))
     return args + ["-dNOPAUSE", "-dBATCH", f"-sDEVICE={device}", f"-sOutputFile={output}", str(source)]
 
 
@@ -194,8 +251,12 @@ def _normalize_metadata(pdf: Path, key: Tuple) -> None:
         pdf.write_bytes(fixed)
 
 
-def convert_print_job(path, paper: str = "a4") -> Conversion:
-    """Convert a print job to a reproducible PDF (cached per content and renderer)."""
+def convert_print_job(path, paper: str = "a4", font_dirs: Sequence[str] = ()) -> Conversion:
+    """Convert a print job to a reproducible PDF (cached per content, renderer and font directories).
+
+    ``font_dirs`` let Ghostscript find fonts a PostScript job names but does
+    not include; GhostPCL renders with its own resident fonts.
+    """
     source = Path(path)
     if not source.is_file():
         raise AssertionError(f"The file {source} does not exist.")
@@ -203,14 +264,15 @@ def convert_print_job(path, paper: str = "a4") -> Conversion:
     if renderer is None:
         with pymupdf.open(source) as doc:
             return Conversion(source, source, None, doc.page_count)
-    key = (_digest(source), renderer.command, renderer.version, paper.lower())
+    font_dirs = tuple(str(d) for d in font_dirs) if renderer.name == "Ghostscript" else ()
+    key = (_digest(source), renderer.command, renderer.version, paper.lower(), font_dirs)
     cached = _conversions.get(key)
     if cached is not None and cached.pdf.is_file():
         _conversions.move_to_end(key)
-        return Conversion(source, cached.pdf, cached.renderer, cached.page_count)
+        return Conversion(source, cached.pdf, cached.renderer, cached.page_count, cached.log, font_dirs)
     directory = _private_dir()
     pdf = Path(directory) / (source.stem + ".pdf")
-    args = _renderer_args(renderer, paper, "pdfwrite", str(pdf), source)
+    args = _renderer_args(renderer, paper, "pdfwrite", str(pdf), source, font_dirs)
     args[-1:-1] = _DETERMINISTIC_PDF
     output = run_print_job_renderer(args, renderer.name, source)
     if pdf.is_file():
@@ -233,7 +295,7 @@ def convert_print_job(path, paper: str = "a4") -> Conversion:
                 f"{expected} page(s). The document may be corrupt or not fully rendered.")
     else:
         require_rendered_pages(page_count, renderer.name, source, output)
-    conversion = Conversion(source, pdf, renderer, page_count)
+    conversion = Conversion(source, pdf, renderer, page_count, output, font_dirs)
     _conversions[key] = conversion
     while len(_conversions) > _CACHE_SIZE:
         _, old = _conversions.popitem(last=False)
@@ -340,8 +402,10 @@ def _type3_font(doc, xref: int, name: str) -> FontInfo:
     return info
 
 
+# TEXT_INHIBIT_SPACES: MuPDF otherwise adds an empty space at the origin of the next glyph when glyphs
+# are positioned one by one, and that space would take the glyph's ink box
 _BOX_FLAGS = (pymupdf.TEXT_ACCURATE_BBOXES | pymupdf.TEXT_PRESERVE_WHITESPACE
-              | pymupdf.TEXT_PRESERVE_LIGATURES)
+              | pymupdf.TEXT_PRESERVE_LIGATURES | pymupdf.TEXT_INHIBIT_SPACES)
 
 
 def _ink_boxes(page) -> Dict[Tuple[float, float], List[Tuple[float, float, float, float]]]:
@@ -434,12 +498,21 @@ def _base_char(char: str) -> str:
     return stripped.translate(_CONFUSABLE).casefold()
 
 
-def claim_vote(claimed: str, read: str) -> Optional[bool]:
+_LATIN = frozenset({"Latin"})
+
+
+def claim_vote(claimed: str, read: str, scripts: frozenset = _LATIN) -> Optional[bool]:
     """Whether an OCR reading supports a font's claimed character; None when OCR cannot tell.
 
     Only letters and digits are evidence; accents and look-alike characters
-    (``I``/``l``/``1``, ``O``/``0``) count as agreement.
+    (``I``/``l``/``1``, ``O``/``0``) count as agreement. A letter of a script
+    the OCR language (``scripts``) does not read is no evidence either way.
     """
+    script = char_script(claimed) if len(claimed) == 1 else None
+    if script is not None and script != "Latin":
+        if script not in scripts:
+            return None
+        return _base_char(claimed) == _base_char(read)
     base_claimed, base_read = _base_char(claimed), _base_char(read)
     claimed_alnum = base_claimed[:1].isascii() and base_claimed[:1].isalnum()
     read_alnum = base_read[:1].isascii() and base_read[:1].isalnum()
@@ -529,13 +602,9 @@ def _reading_turns(page, glyphs: Sequence[Glyph]) -> int:
     return {(1, 0): 0, (0, 1): 1, (-1, 0): 2, (0, -1): 3}.get(directions.most_common(1)[0][0], 0)
 
 
-def _ocr_word_boxes(image: np.ndarray) -> List[Tuple[str, int, int, int, int]]:
+def _ocr_word_boxes(image: np.ndarray, ocr: OcrSettings) -> List[Tuple[str, int, int, int, int]]:
     """OCR words with their boxes (x0, y0, x1, y1) in image pixels."""
-    try:
-        data = pytesseract.image_to_data(image, lang=TESSERACT_LANG, config="--psm 11 --oem 1",
-                                         output_type=pytesseract.Output.DICT)
-    except pytesseract.TesseractNotFoundError as exc:
-        raise OcrUnavailableError(str(exc)) from exc
+    data = _image_to_data(image, 11, ocr)
     words = []
     for i, word in enumerate(data["text"]):
         word = (word or "").strip()
@@ -553,20 +622,40 @@ def tesseract_available() -> bool:
         return False
 
 
-def _vote_page(page, glyphs: List[Glyph], table: GlyphTable, claims: Dict[str, Counter]) -> None:
+LIGATURES = ("ffi", "ffl", "ff", "fi", "fl")
+
+
+def align_word(word: str, count: int) -> Optional[List[str]]:
+    """The characters of an OCR word for each of ``count`` glyphs, or None when they do not align.
+
+    A word with as many characters as glyphs gives one character per glyph; a
+    word with one or two characters more aligns when it contains exactly one
+    f-ligature of that length, which one ligature glyph draws.
+    """
+    if len(word) == count:
+        return list(word)
+    for ligature in LIGATURES:
+        if len(word) - count == len(ligature) - 1 and word.count(ligature) == 1:
+            at = word.index(ligature)
+            return list(word[:at]) + [ligature] + list(word[at + len(ligature):])
+    return None
+
+
+def _vote_page(page, glyphs: List[Glyph], table: GlyphTable, claims: Dict[str, Counter], ocr: OcrSettings) -> None:
     """OCR one page and add votes for its glyph shapes and claimed encodings."""
     raster = _render(page, VOTE_DPI, _reading_turns(page, glyphs))
     measured = [(g, raster.box(g.box)) for g in glyphs if g.box is not None]
     blank = {i for i, (_g, box) in enumerate(measured) if _ink(raster.image, box) < 255 * 2}
     centres = [((box[0] + box[2]) / 2, (box[1] + box[3]) / 2) for _g, box in measured]
     readings: Dict[int, List[str]] = defaultdict(list)
-    for word, x0, y0, x1, y1 in _ocr_word_boxes(raster.image):
+    for word, x0, y0, x1, y1 in _ocr_word_boxes(raster.image, ocr):
         # a word read with as many characters as there are glyphs in its box gives each glyph a vote
         inside = sorted((i for i, (cx, cy) in enumerate(centres)
                          if i not in blank and x0 - 2 <= cx <= x1 + 2 and y0 - 2 <= cy <= y1 + 2),
                         key=lambda i: centres[i][0])
-        if len(inside) == len(word):
-            for index, char in zip(inside, word, strict=True):
+        chars = align_word(word, len(inside))
+        if chars is not None:
+            for index, char in zip(inside, chars, strict=True):
                 readings[index].append(char)
     for index in blank:
         readings[index].append(" ")
@@ -575,20 +664,21 @@ def _vote_page(page, glyphs: List[Glyph], table: GlyphTable, claims: Dict[str, C
             table.vote(glyph.shape, " ")
     for index, chars in readings.items():
         for char in chars:
-            _count_vote(measured[index][0], char, table, claims)
-    _reread_words(raster, measured, readings, table, claims)
+            _count_vote(measured[index][0], char, table, claims, ocr)
+    _reread_words(raster, measured, readings, table, claims, ocr)
 
 
-def _count_vote(glyph: Glyph, char: str, table: GlyphTable, claims: Dict[str, Counter]) -> None:
+def _count_vote(glyph: Glyph, char: str, table: GlyphTable, claims: Dict[str, Counter], ocr: OcrSettings) -> None:
     table.vote(glyph.shape, char)
     if glyph.char:
-        verdict = claim_vote(glyph.char, char)
+        verdict = claim_vote(glyph.char, char, ocr.scripts)
         if verdict is not None:
             claims[glyph.font][verdict] += 1
 
 
 def _reread_words(raster: _Raster, measured: List[Tuple[Glyph, Tuple[int, int, int, int]]],
-                  readings: Dict[int, List[str]], table: GlyphTable, claims: Dict[str, Counter]) -> None:
+                  readings: Dict[int, List[str]], table: GlyphTable, claims: Dict[str, Counter],
+                  ocr: OcrSettings) -> None:
     """Read again, in word context, the words containing glyphs the page OCR did not read.
 
     Character-level OCR skips some glyphs (a lone ``j`` or ``i``). Those words
@@ -630,11 +720,7 @@ def _reread_words(raster: _Raster, measured: List[Tuple[Glyph, Tuple[int, int, i
         strip[y:y + crop.shape[0], gap:gap + crop.shape[1]] = crop
         rows.append((y - gap // 2, y + crop.shape[0] + gap // 2))
         y += crop.shape[0] + gap
-    try:
-        data = pytesseract.image_to_data(strip, lang=TESSERACT_LANG, config="--psm 6 --oem 1",
-                                         output_type=pytesseract.Output.DICT)
-    except pytesseract.TesseractNotFoundError as exc:
-        raise OcrUnavailableError(str(exc)) from exc
+    data = _image_to_data(strip, 6, ocr)
     texts: Dict[int, List[Tuple[int, str]]] = defaultdict(list)
     for i, word in enumerate(data["text"]):
         word = (word or "").strip()
@@ -646,10 +732,11 @@ def _reread_words(raster: _Raster, measured: List[Tuple[Glyph, Tuple[int, int, i
             texts[row].append((data["left"][i], word))
     for row, word in enumerate(pending):
         line = "".join(w for _, w in sorted(texts.get(row, [])))
-        if len(line) == len(word):
-            for index, char in zip(word, line, strict=True):
+        chars = align_word(line, len(word))
+        if chars is not None:
+            for index, char in zip(word, chars, strict=True):
                 if measured[index][0].shape in unread:
-                    _count_vote(measured[index][0], char, table, claims)
+                    _count_vote(measured[index][0], char, table, claims, ocr)
 
 
 # --------------------------------------------------------------------------
@@ -663,10 +750,115 @@ class PageText:
     confidence: float
 
 
+_CJK = "⺀-⿟　-〿぀-ヿ㐀-䶿一-鿿豈-﫿＀-￯"
+_CJK_CHAR = re.compile(f"[{_CJK}]")
+_CJK_GAP = re.compile(f"(?<=[{_CJK}]) +(?=[{_CJK}])")
+_CJK_SPACE = re.compile(f"(?<=[{_CJK}]) +| +(?=[{_CJK}])")
+# presentation forms, f-ligatures, CJK radicals and compatibility ideographs
+_COMPATIBILITY = re.compile("[⺀-⿟豈-﫿ﬀ-ﭏﭐ-﷿ﹰ-﻾]+")
+_NUMBER_SEPARATORS = ".,:/-+%"
+
+
+def plain_forms(text: str) -> str:
+    """Compatibility characters (presentation forms, ligatures, CJK radicals) as plain characters."""
+    return _COMPATIBILITY.sub(lambda m: unicodedata.normalize("NFKC", m.group()), text)
+
+
+def _is_mark(char: str) -> bool:
+    return bool(char) and all(unicodedata.category(c) in ("Mn", "Mc", "Me") for c in char)
+
+
+def _strong(char: str) -> Optional[str]:
+    kind = unicodedata.bidirectional(char[:1]) if char else ""
+    return "R" if kind in ("R", "AL") else "L" if kind == "L" else None
+
+
+def is_right_to_left(text: str) -> bool:
+    """True when most strong characters of ``text`` are right-to-left (Hebrew, Arabic, ...)."""
+    counts = Counter(_strong(c) for c in text)
+    return counts["R"] > counts["L"]
+
+
+def _left_to_right(cluster: str) -> bool:
+    return unicodedata.bidirectional(cluster[:1]) in ("L", "EN", "AN")
+
+
+def logical_order(line: str) -> str:
+    """A visual (left-to-right) line in logical order when it is right-to-left.
+
+    The line is reversed by character clusters (a letter with its marks); runs
+    of left-to-right letters and of numbers with their inner separators keep
+    their order. This is a simplified form of the Unicode bidi algorithm for
+    single-level right-to-left lines.
+    """
+    if not is_right_to_left(line):
+        return line
+    clusters: List[str] = []
+    for char in line:
+        if clusters and _is_mark(char):
+            clusters[-1] += char
+        else:
+            clusters.append(char)
+    clusters.reverse()
+    out: List[str] = []
+    i, n = 0, len(clusters)
+    while i < n:
+        if not _left_to_right(clusters[i]):
+            out.append(clusters[i])
+            i += 1
+            continue
+        j = i
+        while j + 1 < n:
+            following = clusters[j + 1]
+            if _left_to_right(following):
+                j += 1
+            elif j + 2 < n and _left_to_right(clusters[j + 2]) and (
+                    following in _NUMBER_SEPARATORS
+                    or (following == " " and _strong(clusters[j]) == "L" and _strong(clusters[j + 2]) == "L")):
+                j += 2
+            else:
+                break
+        out.extend(reversed(clusters[i:j + 1]))
+        i = j + 1
+    return "".join(out)
+
+
+def logical_word_order(words: Sequence[str]) -> List[str]:
+    """Words of a visual line (each word in logical order, as OCR returns them) in logical order."""
+    if not is_right_to_left("".join(words)):
+        return list(words)
+    reversed_words = list(reversed(words))
+    out: List[str] = []
+    i = 0
+    while i < len(reversed_words):
+        if any(_strong(c) == "L" for c in reversed_words[i]):
+            j = i
+            while j + 1 < len(reversed_words) and any(_strong(c) == "L" for c in reversed_words[j + 1]):
+                j += 1
+            out.extend(reversed(reversed_words[i:j + 1]))
+            i = j + 1
+        else:
+            out.append(reversed_words[i])
+            i += 1
+    return out
+
+
 def build_lines(items: Sequence[Tuple[str, Tuple[float, float], float, Tuple[float, float], float]]) -> List[str]:
-    """Group (char, origin, advance, direction, height) items into reading-order lines."""
+    """Group (char, origin, advance, direction, height) items into reading-order lines.
+
+    Items come in drawing order: a combining mark joins the character drawn
+    before it. Right-to-left lines are returned in logical order, no space is
+    inferred between CJK characters, and compatibility characters are
+    returned as plain characters.
+    """
+    merged: List[Tuple] = []
+    for item in items:
+        if merged and _is_mark(item[0]) and merged[-1][3] == item[3]:
+            merged[-1] = (merged[-1][0] + item[0],) + tuple(merged[-1][1:])
+        else:
+            merged.append(tuple(item))
     groups: Dict[Tuple[float, float], List] = defaultdict(list)
-    for char, (x, y), advance, (dx, dy), height in items:
+    for char, (x, y), advance, (dx, dy), height in merged:
         direction = (round(dx, 1), round(dy, 1))
         u, v = x * dx + y * dy, -x * dy + y * dx
         groups[direction].append((v, u, advance, height, char))
@@ -688,23 +880,20 @@ def build_lines(items: Sequence[Tuple[str, Tuple[float, float], float, Tuple[flo
                 if previous is not None:
                     gap = u - (previous[1] + previous[2])
                     if gap > 0.25 * max(height, previous[3], 1e-6) and not char.isspace() \
-                            and not previous[4].isspace():
+                            and not previous[4].isspace() \
+                            and not (_CJK_CHAR.match(previous[4][-1:]) and _CJK_CHAR.match(char[:1])):
                         text.append(" ")
                 text.append(char)
                 previous = (v, u, advance, height, char)
             line = re.sub(r"\s+", " ", "".join(text)).strip()
             if line:
-                lines.append(line)
+                lines.append(plain_forms(logical_order(line)))
     return lines
 
 
-def _ocr_words(image: np.ndarray) -> Tuple[List[str], List[float]]:
+def _ocr_words(image: np.ndarray, ocr: OcrSettings) -> Tuple[List[str], List[float]]:
     """Lines and word confidences (0..1) of an image, by Tesseract's layout analysis."""
-    try:
-        data = pytesseract.image_to_data(image, lang=TESSERACT_LANG, config="--psm 4 --oem 1",
-                                         output_type=pytesseract.Output.DICT)
-    except pytesseract.TesseractNotFoundError as exc:
-        raise OcrUnavailableError(str(exc)) from exc
+    data = _image_to_data(image, 4, ocr)
     rows: Dict[Tuple[int, int, int], List[Tuple[int, str]]] = defaultdict(list)
     confidences: List[float] = []
     for i, word in enumerate(data["text"]):
@@ -714,25 +903,29 @@ def _ocr_words(image: np.ndarray) -> Tuple[List[str], List[float]]:
             continue
         rows[(data["block_num"][i], data["par_num"][i], data["line_num"][i])].append((data["left"][i], word))
         confidences.append(conf / 100)
-    return [" ".join(w for _, w in sorted(words)) for _, words in sorted(rows.items())], confidences
+    lines = []
+    for _, words in sorted(rows.items()):
+        line = " ".join(logical_word_order([w for _, w in sorted(words)]))
+        lines.append(plain_forms(_CJK_GAP.sub("", line)))
+    return lines, confidences
 
 
 def _orientation_score(confidences: Sequence[float]) -> float:
     return sum(c for c in confidences if c >= 0.6)
 
 
-def _ocr_page(page) -> PageText:
+def _ocr_page(page, ocr: OcrSettings) -> PageText:
     """Whole-page OCR in the orientation in which the page reads best."""
     probe = _render(page, ORIENTATION_DPI)
     best_turns, best_score = 0, -1.0
     for turns in range(4):
-        _, confidences = _ocr_words(np.ascontiguousarray(np.rot90(probe.image, turns)))
+        _, confidences = _ocr_words(np.ascontiguousarray(np.rot90(probe.image, turns)), ocr)
         score = _orientation_score(confidences)
         if score > best_score:
             best_turns, best_score = turns, score
         if turns == 0 and confidences and statistics.mean(confidences) >= 0.85 and len(confidences) >= 5:
             break
-    lines, confidences = _ocr_words(_render(page, VOTE_DPI, best_turns).image)
+    lines, confidences = _ocr_words(_render(page, VOTE_DPI, best_turns).image, ocr)
     return PageText(lines, "ocr", round(statistics.mean(confidences), 3) if confidences else 1.0)
 
 
@@ -864,6 +1057,30 @@ class CandidateFont:
     advances: Dict[int, float]   # glyph id -> advance (em fraction)
     chars: Dict[int, str]        # glyph id -> character
     table: np.ndarray = field(default_factory=lambda: np.zeros(0))  # advance by glyph id, NaN when unmapped
+    units: int = 1000            # units per em
+
+
+@dataclass
+class FontMatch:
+    """How a downloaded PCL XL font was identified among installed fonts.
+
+    ``candidates`` are the equally good identifications (empty when the font
+    is not identified, see ``reason``); ``chars`` maps each downloaded glyph id
+    to its character, or to None when its width or the candidates disagree.
+    """
+    candidates: List[CandidateFont]
+    chars: Dict[int, Optional[str]]
+    score: float
+    reason: str = ""
+    advances: Dict[int, float] = field(default_factory=dict)   # glyph id -> advance (em fraction), best match
+
+    @property
+    def identified(self) -> bool:
+        return bool(self.candidates)
+
+    @property
+    def files(self) -> List[str]:
+        return list(dict.fromkeys(c.path for c in self.candidates))
 
 
 _candidate_cache: Dict[str, List[CandidateFont]] = {}
@@ -961,11 +1178,16 @@ def _read_candidate(path: str) -> List[CandidateFont]:
         metrics = struct.unpack_from(">H", data, tables[b"hhea"][0] + 34)[0]
         raw = np.frombuffer(data, dtype=">u2", count=2 * metrics, offset=tables[b"hmtx"][0])
         table = raw[0::2].astype(float) / units
+        glyph_count = struct.unpack_from(">H", data, tables[b"maxp"][0] + 4)[0] if b"maxp" in tables else 0
+        if glyph_count > len(table) and len(table):
+            # glyphs beyond the hmtx width table share its last width (TrueType)
+            table = np.concatenate([table, np.full(glyph_count - len(table), table[-1])])
         table[table <= 0] = np.nan
         chars = _cmap_glyph_chars(data, tables[b"cmap"][0])
         if chars:
             advances = {gid: float(table[gid]) for gid in chars if gid < len(table) and not np.isnan(table[gid])}
-            candidates.append(CandidateFont(f"{path}#{offset}" if len(offsets) > 1 else path, advances, chars, table))
+            candidates.append(CandidateFont(f"{path}#{offset}" if len(offsets) > 1 else path, advances, chars, table,
+                                            units))
     return candidates
 
 
@@ -978,44 +1200,125 @@ def _candidates(path: str) -> List[CandidateFont]:
     return _candidate_cache[path]
 
 
-def _match_score(glyph_ids: np.ndarray, widths: np.ndarray, candidate: CandidateFont, offset: int) -> float:
-    """Share of downloaded glyphs whose advance agrees with the candidate's (up to one common scale)."""
+def _agreement(glyph_ids: np.ndarray, widths: np.ndarray, candidate: CandidateFont,
+               offset: int) -> Tuple[Optional[np.ndarray], float]:
+    """Per glyph, whether its advance agrees with the candidate's at one common scale; and that scale."""
     ids = glyph_ids + offset
     inside = (ids >= 0) & (ids < len(candidate.table))
     installed = np.full(len(ids), np.nan)
     installed[inside] = candidate.table[ids[inside]]
     valid = ~np.isnan(installed)
     if valid.sum() < max(FONT_MATCH_MIN_GLYPHS, 0.9 * len(ids)):
-        return 0.0
+        return None, 0.0
     scale = float(np.median(widths[valid] / installed[valid]))
-    agree = np.abs(widths[valid] - scale * installed[valid]) <= np.maximum(1.0, 0.01 * widths[valid])
-    return float(agree.sum()) / len(ids)
+    agree = valid & (np.abs(widths - scale * np.nan_to_num(installed)) <= np.maximum(1.0, 0.01 * widths))
+    return agree, scale
 
 
-def match_font(font: XlFont, candidates: Sequence[str]) -> Optional[Tuple[CandidateFont, int, float]]:
-    """The installed font a downloaded PCL XL TrueType font was made from, if identifiable."""
+def _match_score(glyph_ids: np.ndarray, widths: np.ndarray, candidate: CandidateFont, offset: int) -> float:
+    """Share of downloaded glyphs whose advance agrees with the candidate's (up to one common scale)."""
+    agree, _scale = _agreement(glyph_ids, widths, candidate, offset)
+    return 0.0 if agree is None else float(agree.sum()) / len(glyph_ids)
+
+
+FONT_MATCH_UNITS = (1000, 1024, 2048, 4096)   # units per em drivers express downloaded widths in
+FONT_MATCH_TIE = 0.02
+
+
+def _plausible_scale(scale: float, candidate: CandidateFont) -> bool:
+    """A scale of downloaded widths to the candidate's that is a font unit, not a narrow or wide variant."""
+    return any(abs(scale - units) <= 0.01 * units for units in FONT_MATCH_UNITS + (candidate.units,))
+
+
+def match_font(font: XlFont, candidates: Sequence[str]) -> FontMatch:
+    """Identify the installed font a downloaded PCL XL TrueType font was made from, by its advance widths.
+
+    Only plausible unit scales count, so a narrow variant of the font does not
+    match. A glyph decodes to a character only when its own width agrees and
+    all equally good candidates give it the same character.
+    """
     downloaded = {gid: adv for gid, adv in font.glyphs.values() if adv is not None}
-    if len(downloaded) < FONT_MATCH_MIN_GLYPHS or len(set(downloaded.values())) < 3:
-        return None
+    if len(downloaded) < FONT_MATCH_MIN_GLYPHS:
+        return FontMatch([], {}, 0.0, f"only {len(downloaded)} glyphs were downloaded, too few to identify it")
+    if len(set(downloaded.values())) < 3:
+        return FontMatch([], {}, 0.0, "it is a monospace font, whose widths cannot identify it")
     glyph_ids = np.array(sorted(downloaded), dtype=np.int64)
     widths = np.array([downloaded[g] for g in glyph_ids], dtype=float)
-    best: Optional[Tuple[CandidateFont, int, float]] = None
+    found: List[Tuple[float, CandidateFont, int, np.ndarray]] = []
     for candidate in (c for path in candidates for c in _candidates(path)):
         for offset in range(-4, 5):
-            score = _match_score(glyph_ids, widths, candidate, offset)
-            if score >= FONT_MATCH_AGREEMENT and (best is None or score > best[2]):
-                best = (candidate, offset, score)
-        if best is not None and best[2] >= 0.999:
-            break
-    return best
+            agree, scale = _agreement(glyph_ids, widths, candidate, offset)
+            if agree is None:
+                continue
+            score = float(agree.sum()) / len(glyph_ids)
+            if score >= FONT_MATCH_AGREEMENT and _plausible_scale(scale, candidate):
+                found.append((score, candidate, offset, agree))
+    if not found:
+        return FontMatch([], {}, 0.0, "no installed font matches its character widths")
+    best = max(f[0] for f in found)
+    top = [f for f in found if f[0] >= best - FONT_MATCH_TIE]
+    chars: Dict[int, Optional[str]] = {}
+    for k, gid in enumerate(glyph_ids):
+        # a zero-width glyph (a space the driver advances over itself) has no width to check
+        options = {candidate.chars.get(int(gid) + offset) if agree[k] or widths[k] == 0 else None
+                   for _score, candidate, offset, agree in top}
+        chars[int(gid)] = options.pop() if len(options) == 1 else None
+    top.sort(key=lambda f: -f[0])
+    _score, first, shift, _agree = top[0]
+    advances = {int(gid): float(first.table[gid + shift]) for gid in glyph_ids
+                if 0 <= gid + shift < len(first.table) and not np.isnan(first.table[gid + shift])}
+    return FontMatch([f[1] for f in top], chars, best, "", advances)
+
+
+@dataclass
+class XlDownload:
+    """A font downloaded in a PCL XL section, with its identification."""
+    section: int
+    name: str
+    font: XlFont
+    match: Optional[FontMatch]     # None for bitmap fonts
+
+
+_xl_matches: "OrderedDict[Tuple, List[XlDownload]]" = OrderedDict()
+
+
+def xl_downloads(data: bytes, font_dirs: Sequence[str]) -> List[XlDownload]:
+    """The fonts downloaded by the PCL XL sections of a job, identified against installed fonts (cached)."""
+    key = (hashlib.sha256(data).hexdigest(), tuple(font_dirs))
+    if key in _xl_matches:
+        _xl_matches.move_to_end(key)
+        return _xl_matches[key]
+    result: List[XlDownload] = []
+    candidates: Optional[List[str]] = None
+    for section, segment in enumerate(split_jobs(data)):
+        if segment.language != "PCLXL":
+            continue
+        try:
+            fonts, _pages = read_pclxl_text(segment.data)
+        except PclXlError as exc:
+            logger.info("PCL XL fonts could not be read: %s", exc)
+            continue
+        for name, font in fonts.items():
+            if not font.glyphs:
+                continue
+            match = None
+            if font.truetype:
+                if candidates is None:
+                    candidates = _font_files(list(font_dirs) + platform_font_dirs())
+                match = match_font(font, candidates)
+            result.append(XlDownload(section, name, font, match))
+    _xl_matches[key] = result
+    while len(_xl_matches) > _CACHE_SIZE:
+        _xl_matches.popitem(last=False)
+    return result
 
 
 def font_match_pages(data: bytes, font_dirs: Sequence[str]) -> Dict[int, PageText]:
-    """Text of PCL XL pages whose downloaded fonts can all be identified, by job page index."""
+    """Text of PCL XL pages whose downloaded fonts decode every glyph, by job page index."""
     result: Dict[int, PageText] = {}
+    downloads = xl_downloads(data, font_dirs)
     offset = 0
-    candidates: Optional[List[str]] = None
-    for segment in split_jobs(data):
+    for section, segment in enumerate(split_jobs(data)):
         counts = PclPages()
         if segment.language == "PCL5":
             read_pcl5_pages(segment.data, counts)
@@ -1028,39 +1331,36 @@ def font_match_pages(data: bytes, font_dirs: Sequence[str]) -> Dict[int, PageTex
         except PclXlError as exc:
             logger.info("PCL XL text could not be read for font matching: %s", exc)
             return result
-        downloaded = {name for name, f in fonts.items() if f.glyphs}
-        if downloaded:
-            if candidates is None:
-                candidates = _font_files(list(font_dirs) + platform_font_dirs())
-            matches = {name: match_font(fonts[name], candidates) if fonts[name].truetype else None
-                       for name in downloaded}
-            for index, runs in enumerate(pages):
-                used = {run.font for run in runs if run.codes}
-                if not (used & downloaded) or any(matches.get(name) is None for name in used & downloaded):
-                    continue
-                items = []
-                for run in runs:
-                    match = matches.get(run.font)
-                    x = run.x
-                    for k, code in enumerate(run.codes):
-                        step = run.spacing[k] if run.spacing is not None else 0.55 * run.size
-                        width = step
-                        if match is not None:
-                            candidate, shift, _ = match
-                            glyph_id = fonts[run.font].glyphs.get(code, (None, None))[0]
-                            if glyph_id is None:
-                                char = UNKNOWN_CHAR
-                            else:
-                                char = candidate.chars.get(glyph_id + shift, UNKNOWN_CHAR)
-                                width = candidate.advances.get(glyph_id + shift, 0.55) * run.size
-                        else:
-                            char = chr(code)
-                        items.append((char, (x, run.y), min(width, step) if step > 0 else width,
-                                      (1.0, 0.0), run.size))
-                        x += step
-                scores = [matches[name][2] for name in used & downloaded if matches.get(name)]
-                result[offset + index] = PageText(build_lines(items), "font_match",
-                                                  round(min(scores), 3) if scores else 1.0)
+        matches = {d.name: d.match for d in downloads if d.section == section}
+        for index, runs in enumerate(pages):
+            used = {run.font for run in runs if run.codes}
+            downloaded = used & set(matches)
+            if not downloaded or any(matches[name] is None or not matches[name].identified for name in downloaded):
+                continue
+            items = []
+            decoded = True
+            for run in runs:
+                match = matches.get(run.font)
+                x = run.x
+                for k, code in enumerate(run.codes):
+                    step = run.spacing[k] if run.spacing is not None else 0.55 * run.size
+                    width = step
+                    if match is not None:
+                        glyph_id = fonts[run.font].glyphs.get(code, (None, None))[0]
+                        char = match.chars.get(glyph_id) if glyph_id is not None else None
+                        if char is None:
+                            decoded = False
+                            break
+                        width = match.advances.get(glyph_id, 0.55) * run.size
+                    else:
+                        char = chr(code)
+                    items.append((char, (x, run.y), min(width, step) if step > 0 else width, (1.0, 0.0), run.size))
+                    x += step
+                if not decoded:
+                    break
+            if decoded:
+                score = min(matches[name].score for name in downloaded)
+                result[offset + index] = PageText(build_lines(items), "font_match", round(score, 3))
         offset += len(pages)
     return result
 
@@ -1161,6 +1461,34 @@ def job_membership(path: Path, page_count: int) -> List[Optional[int]]:
     return membership
 
 
+UNIDENTIFIED_FONT_HINT = (
+    "Its text is read with OCR. Install the font the document was printed with, or pass its folder as "
+    "font_dirs, to read the text exactly. Arial, Times New Roman, Courier New, Verdana, Georgia and Trebuchet MS "
+    "are freely available as the Microsoft core fonts (for example the package ttf-mscorefonts-installer).")
+SUBSTITUTED_FONT_HINT = ("Install the font, or pass the folder that contains it as font_dirs, to render the job "
+                         "with the real font.")
+
+
+def unidentified_font_message(source, download: "XlDownload") -> str:
+    reason = download.match.reason if download.match is not None else "it is a bitmap font"
+    return (f"Font '{download.name}' downloaded by {source} ({len(download.font.glyphs)} glyphs) could not be "
+            f"identified: {reason}. {UNIDENTIFIED_FONT_HINT}")
+
+
+_SUBSTITUTING = re.compile(r"^Substituting font (\S+) for (\S+?)\.?\s*$", re.MULTILINE)
+_LOADING = re.compile(r"^Loading (\S+) font from (\S+?)\.\.\.", re.MULTILINE)
+
+
+def renderer_substitutions(log: str) -> Dict[str, str]:
+    """Fonts Ghostscript substituted while rendering (requested name -> substitute), from its output."""
+    return {requested: substitute for substitute, requested in _SUBSTITUTING.findall(log or "")}
+
+
+def renderer_loaded_fonts(log: str) -> Dict[str, str]:
+    """Fonts Ghostscript loaded while rendering (font name -> file), from its output."""
+    return dict(_LOADING.findall(log or ""))
+
+
 @dataclass
 class _JobGlyphs:
     conversion: Conversion
@@ -1168,35 +1496,57 @@ class _JobGlyphs:
     fonts: Dict[str, FontInfo]
     pages: List[List[Glyph]]
     font_match: Dict[int, PageText]
+    warnings: List[str] = field(default_factory=list)
 
 
 def _open_job(path: Path, font_dirs: Sequence[str]) -> _JobGlyphs:
-    conversion = convert_print_job(path)
+    conversion = convert_print_job(path, font_dirs=font_dirs)
     doc = pymupdf.open(conversion.pdf)
     fonts: Dict[str, FontInfo] = {}
     pages = [read_glyphs(doc, index, fonts) for index in range(doc.page_count)]
     matched: Dict[int, PageText] = {}
+    warnings: List[str] = []
     if path.suffix.lower() == ".pcl":
         try:
-            matched = font_match_pages(path.read_bytes(), font_dirs)
+            data = path.read_bytes()
+            matched = font_match_pages(data, font_dirs)
+            warnings += [unidentified_font_message(path, d) for d in xl_downloads(data, font_dirs)
+                         if d.match is not None and not d.match.identified]
         except (PclXlError, ValueError) as exc:
             logger.info("Font matching skipped for %s: %s", path, exc)
-    return _JobGlyphs(conversion, doc, fonts, pages, matched)
+    for requested, substitute in renderer_substitutions(conversion.log).items():
+        warnings.append(f"Font '{requested}' used by {path} is neither embedded nor found and was rendered with "
+                        f"'{substitute}' instead. {SUBSTITUTED_FONT_HINT}")
+    return _JobGlyphs(conversion, doc, fonts, pages, matched, warnings)
 
 
 def read_contents(paths: Sequence, font_dirs: Optional[Sequence[str]] = None,
-                  fingerprints: bool = False, ink: bool = False) -> List[PrintJobContent]:
-    """Read the content of several jobs with one shared glyph table."""
+                  fingerprints: bool = False, ink: bool = False,
+                  ocr_language: Optional[str] = None) -> List[PrintJobContent]:
+    """Read the content of several jobs with one shared glyph table, OCR in ``ocr_language`` (English)."""
+    ocr = OcrSettings.for_language(ocr_language)
     font_dirs = list(font_dirs or [])
     jobs = [_open_job(Path(p), font_dirs) for p in paths]
     try:
-        return _decode(jobs, fingerprints, ink)
+        for warning in dict.fromkeys(w for job in jobs for w in job.warnings):
+            logger.warning(warning)
+        return _decode(jobs, fingerprints, ink, ocr)
     finally:
         for job in jobs:
             job.doc.close()
 
 
-def _decode(jobs: List[_JobGlyphs], fingerprints: bool, ink: bool) -> List[PrintJobContent]:
+PAGE_CLAIM_AGREEMENT = 0.75    # agreement of a page's font text with its page OCR to keep the font text
+LOW_OCR_CONFIDENCE = 0.8
+
+
+def _without_spaces(lines: Sequence[str]) -> str:
+    return "".join("".join(lines).split())
+
+
+def _decode(jobs: List[_JobGlyphs], fingerprints: bool, ink: bool, ocr: Optional[OcrSettings] = None) \
+        -> List[PrintJobContent]:
+    ocr = ocr or OcrSettings()
     table = GlyphTable()
     claims: Dict[Tuple[int, str], Counter] = defaultdict(Counter)
 
@@ -1219,11 +1569,13 @@ def _decode(jobs: List[_JobGlyphs], fingerprints: bool, ink: bool) -> List[Print
                 job_status[name] = "direct"
         status.append(job_status)
 
-    # pages read by whole-page OCR: no text layer, or glyphs that need OCR but have no measurable shape
+    # pages read by whole-page OCR: no text layer, glyphs that need OCR but have no measurable shape,
+    # or glyphs that need OCR in a script glyph voting cannot decode
     page_ocr: List[Set[int]] = []
     for job_index, job in enumerate(jobs):
         page_ocr.append({index for index, glyphs in enumerate(job.pages) if index not in job.font_match and (
-            not glyphs or (not measurable(glyphs) and any(status[job_index].get(g.font) != "direct" for g in glyphs)))})
+            not glyphs or ((not measurable(glyphs) or ocr.page_ocr)
+                           and any(status[job_index].get(g.font) != "direct" for g in glyphs)))})
 
     def needs_ocr(job_index: int, page_index: int) -> bool:
         job = jobs[job_index]
@@ -1252,18 +1604,23 @@ def _decode(jobs: List[_JobGlyphs], fingerprints: bool, ink: bool) -> List[Print
                 continue
             job_claims: Dict[str, Counter] = defaultdict(Counter)
             try:
-                _vote_page(job.doc[page_index], glyphs, table, job_claims)
+                _vote_page(job.doc[page_index], glyphs, table, job_claims, ocr)
             except OcrUnavailableError as exc:
                 ocr_failure = exc
                 break
             for name, counter in job_claims.items():
                 claims[(job_index, name)].update(counter)
             decide_claims()
-    # undecided claims: decide with the evidence there is
+    # undecided claims: decide with the evidence there is; without any evidence against it, a claim stands
     for (job_index, name), counter in claims.items():
         if status[job_index].get(name) == "claimed" and sum(counter.values()):
             total = sum(counter.values())
             status[job_index][name] = "direct" if counter[True] / total >= CLAIM_AGREEMENT else "vote"
+    if ocr_failure is None:
+        for job_status in status:
+            for name, kind in job_status.items():
+                if kind == "claimed":
+                    job_status[name] = "direct"
 
     look_alikes = _resolve_look_alikes(jobs, status, table)
     contents: List[PrintJobContent] = []
@@ -1278,11 +1635,12 @@ def _decode(jobs: List[_JobGlyphs], fingerprints: bool, ink: bool) -> List[Print
                 text = job.font_match[page_index]
             elif page_index in page_ocr[job_index]:
                 try:
-                    text = _ocr_page(job.doc[page_index])
+                    text = _ocr_page(job.doc[page_index], ocr)
                 except OcrUnavailableError as exc:
                     raise OcrUnavailableError(
                         f"Page {number} of {conversion.source} has no usable text layer and needs OCR, but "
                         f"Tesseract is not available: {exc}") from exc
+                text = _confirmed_font_text(glyphs, text)
             else:
                 text = _page_text(job_index, number, conversion.source, glyphs, status, table, ocr_failure,
                                   look_alikes.get((job_index, page_index), {}))
@@ -1294,10 +1652,38 @@ def _decode(jobs: List[_JobGlyphs], fingerprints: bool, ink: bool) -> List[Print
         renderer = conversion.renderer
         contents.append(PrintJobContent(str(conversion.source), renderer.name if renderer else None,
                                         renderer.version if renderer else None, pages))
+    _warn_on_language(contents, ocr)
     return contents
 
 
+def _confirmed_font_text(glyphs: List[Glyph], text: PageText) -> PageText:
+    """The page's own font text when all its characters are plausible and the page OCR confirms it."""
+    if not glyphs or not all(_plausible(g.char) or g.char == " " for g in glyphs):
+        return text
+    claimed = build_lines([(g.char, g.origin, g.advance, g.direction, g.height) for g in glyphs])
+    agreement = difflib.SequenceMatcher(None, _without_spaces(claimed), _without_spaces(text.lines),
+                                        autojunk=False).ratio()
+    if agreement >= PAGE_CLAIM_AGREEMENT:
+        return PageText(claimed, "direct", round(agreement, 3))
+    return text
+
+
+def _warn_on_language(contents: Sequence["PrintJobContent"], ocr: OcrSettings) -> None:
+    if ocr.language != DEFAULT_LANGUAGE:
+        return
+    doubtful = [f"{content.source} page {page.number}" for content in contents for page in content.pages
+                if page.method in ("ocr", "glyph_vote")
+                and (page.confidence < LOW_OCR_CONFIDENCE or any(UNKNOWN_CHAR in line for line in page.lines))]
+    if doubtful:
+        logger.warning(
+            "OCR read %s with low confidence or undecodable characters using English. If the document is not "
+            "(only) English, set ocr_language to its Tesseract language(s), for example deu, fra, rus, chi_sim "
+            "or deu+eng.", ", ".join(doubtful[:5]) + (" and more" if len(doubtful) > 5 else ""))
+
+
 LOOK_ALIKES = frozenset("Il1|")
+_CAPITALS = frozenset("BDEFHKLMNPRTUVWXYZ")
+_ASCENDERS = frozenset("bdhk")
 
 
 def _same_word(previous: Glyph, glyph: Glyph) -> bool:
@@ -1309,15 +1695,26 @@ def _same_word(previous: Glyph, glyph: Glyph) -> bool:
             and -0.3 * height <= u - previous.advance <= 0.3 * height)
 
 
+def _rise(glyph: Glyph) -> Optional[float]:
+    """Top of the glyph's ink above its baseline, as a share of the font size."""
+    if glyph.box is None or glyph.height <= 0:
+        return None
+    (ox, oy), (dx, dy) = glyph.origin, glyph.direction
+    x0, y0, x1, y1 = glyph.box
+    top = min(-(x - ox) * dy + (y - oy) * dx for x in (x0, x1) for y in (y0, y1))
+    return -top / glyph.height
+
+
 def _resolve_look_alikes(jobs: List["_JobGlyphs"], status: List[Dict[str, str]],
                          table: GlyphTable) -> Dict[Tuple[int, int], Dict[int, str]]:
     """Decide voted look-alikes (I, l, 1, |) by their neighbours in each word.
 
     OCR confuses these shapes constantly, and fonts may even draw ``I`` and
     ``l`` identically. The letters around each occurrence tell: ``l`` after a
-    lowercase letter (``Total``), ``I`` at a word start before a lowercase
-    letter (``Item``), ``1`` next to digits. The same text gives the same
-    decision in every job. Returns, per (job, page), glyph index -> character.
+    lowercase letter (``Total``), ``1`` next to digits. At the start of a word
+    before a lowercase letter (``Item`` or ``les``) the glyph's height decides,
+    compared with the font's capitals and ascenders; when the font draws them
+    alike, the OCR vote stands. Returns, per (job, page), glyph index -> character.
     """
     def char_of(job_index: int, glyph: Glyph) -> str:
         if status[job_index].get(glyph.font) == "direct":
@@ -1327,6 +1724,14 @@ def _resolve_look_alikes(jobs: List["_JobGlyphs"], status: List[Dict[str, str]],
 
     decided: Dict[Tuple[int, int], Dict[int, str]] = defaultdict(dict)
     for job_index, job in enumerate(jobs):
+        heights: Dict[str, Dict[str, List[float]]] = defaultdict(lambda: {"cap": [], "asc": []})
+        for glyphs in job.pages:
+            for glyph in glyphs:
+                char, rise = char_of(job_index, glyph), _rise(glyph)
+                if rise is not None and char in _CAPITALS:
+                    heights[glyph.font]["cap"].append(rise)
+                elif rise is not None and char in _ASCENDERS:
+                    heights[glyph.font]["asc"].append(rise)
         for page_index, glyphs in enumerate(job.pages):
             chars = [char_of(job_index, g) for g in glyphs]
             for i, glyph in enumerate(glyphs):
@@ -1339,7 +1744,12 @@ def _resolve_look_alikes(jobs: List["_JobGlyphs"], status: List[Dict[str, str]],
                 elif left.isdigit() or (not left.isalpha() and right.isdigit()):
                     decided[(job_index, page_index)][i] = "1"
                 elif not left.isalpha() and right.islower():
-                    decided[(job_index, page_index)][i] = "I"
+                    reference, rise = heights[glyph.font], _rise(glyph)
+                    if reference["cap"] and reference["asc"] and rise is not None:
+                        cap, ascender = statistics.median(reference["cap"]), statistics.median(reference["asc"])
+                        if abs(ascender - cap) > 0.02:
+                            decided[(job_index, page_index)][i] = "I" if abs(rise - cap) < abs(rise - ascender) \
+                                else "l"
     return decided
 
 
@@ -1390,7 +1800,7 @@ def ink_coverage(conversion: Conversion) -> List[Dict[str, float]]:
         if not command:
             raise AssertionError("No ghostscript executable found in path. Please install ghostscript")
         renderer = Renderer("Ghostscript", command, renderer_version(command))
-    args = _renderer_args(renderer, "a4", "inkcov", "-", source)
+    args = _renderer_args(renderer, "a4", "inkcov", "-", source, conversion.font_dirs)
     output = run_print_job_renderer(args, renderer.name, source)
     values = [{"c": float(c), "m": float(m), "y": float(y), "k": float(k)} for c, m, y, k in _INKCOV.findall(output)]
     require_rendered_pages(len(values), renderer.name, source, output)
@@ -1433,11 +1843,16 @@ def ink_differences(reference: List[Dict[str, float]], candidate: List[Dict[str,
 # Text comparison
 # --------------------------------------------------------------------------
 
+def _comparable(text: str) -> str:
+    """Whitespace collapsed, no spaces next to CJK characters, compatibility characters as plain ones."""
+    return _CJK_SPACE.sub("", plain_forms(re.sub(r"\s+", " ", text).strip()))
+
+
 def normalize_lines(lines: Sequence[str], ignore_patterns: Sequence["re.Pattern"] = (),
                     case_sensitive: bool = True) -> List[str]:
     result = []
     for line in lines:
-        line = re.sub(r"\s+", " ", line).strip()
+        line = _comparable(line)
         if not line or any(p.search(line) for p in ignore_patterns):
             continue
         result.append(line if case_sensitive else line.casefold())
@@ -1505,7 +1920,7 @@ def text_contains(content: PrintJobContent, expected: Sequence[str], page: Optio
             pattern = re.compile(value, re.MULTILINE)
             found = any(pattern.search(t) for t in texts)
         else:
-            needle = re.sub(r"\s+", " ", value).strip()
+            needle = _comparable(value)
             found = any(needle in t for t in texts)
         if not found:
             missing.append(value)

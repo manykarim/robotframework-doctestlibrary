@@ -402,6 +402,33 @@ def iter_pclxl(data: bytes, with_data: bool = False) -> Iterator[Tuple[int, Dict
         raise PclXlError(f"truncated PCL XL stream near offset {i}") from exc
 
 
+def _xl_font_name(value) -> str:
+    if isinstance(value, str):
+        raw = value
+    elif isinstance(value, (list, tuple, bytes)):
+        raw = bytes(int(v) & 0xFF for v in value).decode("latin-1")
+    else:
+        return ""
+    return raw.rstrip(" \x00")
+
+
+def pclxl_resident_fonts(data: bytes) -> List[str]:
+    """Font names a PCL XL job selects (SetFont) without downloading them: printer-resident fonts."""
+    selected: Dict[str, None] = {}
+    downloaded = set()
+    for segment in split_jobs(data):
+        if segment.language != "PCLXL":
+            continue
+        for operator, attributes in iter_pclxl(segment.data):
+            if operator in (0x4F, 0x52):                 # BeginFontHeader, BeginChar
+                downloaded.add(_xl_font_name(attributes.get(0xA8)))
+            elif operator == 0x6F:                       # SetFont
+                name = _xl_font_name(attributes.get(0xA8))
+                if name:
+                    selected.setdefault(name, None)
+    return [name for name in selected if name not in downloaded]
+
+
 def read_pclxl_pages(data: bytes, result: PclPages) -> None:
     """Count pages and report BeginPage/EndPage settings of one PCL XL segment."""
     for operator, attributes in iter_pclxl(data):
