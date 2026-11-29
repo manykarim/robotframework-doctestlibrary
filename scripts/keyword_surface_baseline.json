@@ -152,6 +152,64 @@
         "required": true
       }
     ],
+    "Compare Print Job Ink Coverage": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "reference",
+        "required": true
+      },
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "candidate",
+        "required": true
+      },
+      {
+        "default": "0.005",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "tolerance",
+        "required": false
+      }
+    ],
+    "Compare Print Job Text": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "reference",
+        "required": true
+      },
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "candidate",
+        "required": true
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "ignore_patterns",
+        "required": false
+      },
+      {
+        "default": "True",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "case_sensitive",
+        "required": false
+      },
+      {
+        "default": "1.0",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "similarity",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "font_dirs",
+        "required": false
+      }
+    ],
     "Compare Print Job Tickets": [
       {
         "default": null,
@@ -204,6 +262,20 @@
         "required": false
       }
     ],
+    "Convert Print Job To Pdf": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "print_job",
+        "required": true
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "output",
+        "required": false
+      }
+    ],
     "Get Pcl Print Job": [
       {
         "default": null,
@@ -220,6 +292,58 @@
         "required": true
       }
     ],
+    "Get Print Job Content": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "print_job",
+        "required": true
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "font_dirs",
+        "required": false
+      }
+    ],
+    "Get Print Job Text": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "print_job",
+        "required": true
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "page",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "assertion_operator",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "assertion_expected",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "message",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "font_dirs",
+        "required": false
+      }
+    ],
     "Get Print Job Ticket": [
       {
         "default": null,
@@ -231,6 +355,52 @@
         "default": "None",
         "kind": "POSITIONAL_OR_NAMED",
         "name": "mapping",
+        "required": false
+      }
+    ],
+    "Print Job Should Be Monochrome": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "print_job",
+        "required": true
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "page",
+        "required": false
+      }
+    ],
+    "Print Job Should Contain Text": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "print_job",
+        "required": true
+      },
+      {
+        "default": null,
+        "kind": "VAR_POSITIONAL",
+        "name": "expected",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "NAMED_ONLY",
+        "name": "page",
+        "required": false
+      },
+      {
+        "default": "False",
+        "kind": "NAMED_ONLY",
+        "name": "regex",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "NAMED_ONLY",
+        "name": "font_dirs",
         "required": false
       }
     ],

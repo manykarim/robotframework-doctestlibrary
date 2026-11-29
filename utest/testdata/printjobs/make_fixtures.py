@@ -38,6 +38,88 @@ def feature(key, option, code=b"% feature code"):
     return b"%%BeginFeature: *" + key + b" " + option + b"\n" + code + b"\n%%EndFeature\n"
 
 
+def ps_text(*pages, extra=None):
+    """A PostScript job showing lines of Helvetica text; ``extra`` maps page numbers to extra code."""
+    out = [b"%!PS-Adobe-3.0", b"%%Pages: " + str(len(pages)).encode(), b"%%EndComments"]
+    for number, lines in enumerate(pages, start=1):
+        out += [b"%%Page: " + b"%d %d" % (number, number), b"/Helvetica findfont 12 scalefont setfont"]
+        y = 760
+        for line in lines:
+            escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)").encode("latin-1")
+            out.append(b"72 %d moveto (" % y + escaped + b") show")
+            y -= 18
+        if extra and number in extra:
+            out.append(extra[number])
+        out.append(b"showpage")
+    return b"\n".join(out + [b"%%EOF", b""])
+
+
+# 5x7 block letters, drawn as PCL raster graphics or as a PostScript Type3 font
+BLOCK_LETTERS = {
+    "A": ["..#..", ".#.#.", "#...#", "#...#", "#####", "#...#", "#...#"],
+    "E": ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+    "S": [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
+    "T": ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
+}
+
+
+def pcl_raster_text(word, scale=16):
+    """A PCL 5 page that prints ``word`` only as raster graphics (no text layer)."""
+    body = E + b"E" + E + b"&l26A" + E + b"*t300R" + E + b"*p300x400Y" + E + b"*r1A"
+    for r in range(7):
+        bits = []
+        for ch in word:
+            bits += [c == "#" for c in BLOCK_LETTERS.get(ch, ["....."] * 7)[r]] + [False]
+        line = [b for b in bits for _ in range(scale)]
+        row = bytes(sum(1 << (7 - k) for k in range(8) if i + k < len(line) and line[i + k])
+                    for i in range(0, len(line), 8))
+        body += (E + b"*b%dW" % len(row) + row) * scale
+    return body + E + b"*rB" + b"\x0c" + E + b"E"
+
+
+def ps_type3_text(text):
+    """A PostScript job showing ``text`` with a Type3 bitmap font whose glyph names are honest."""
+    glyphs = " ".join(
+        f"/{name} <{''.join(f'{sum(1 << (7 - k) for k, c in enumerate(row) if c == chr(35)):02X}' for row in rows)}> def"
+        for name, rows in sorted(BLOCK_LETTERS.items()))
+    encoding = " ".join(f"Encoding {ord(name)} /{name} put" for name in sorted(BLOCK_LETTERS))
+    return ("%!PS-Adobe-3.0\n%%Pages: 1\n%%EndComments\n"
+            "/BlockFont 10 dict begin /FontType 3 def /FontMatrix [0.1 0 0 0.1 0 0] def /FontBBox [0 0 5 7] def\n"
+            "/Encoding 256 array def 0 1 255 { Encoding exch /.notdef put } for\n"
+            f"Encoding 32 /space put {encoding}\n"
+            f"/Glyphs 8 dict def Glyphs begin {glyphs} end\n"
+            "/BuildGlyph { exch begin dup /space eq { pop 6 0 setcharwidth } "
+            "{ 6 0 0 0 5 7 setcachedevice Glyphs exch get 5 7 true [1 0 0 -1 0 7] 5 -1 roll imagemask } "
+            "ifelse end } bind def\n"
+            "/BuildChar { 1 index /Encoding get exch get 1 index /BuildGlyph get exec } bind def\n"
+            "currentdict end /BlockFont exch definefont pop\n"
+            f"%%Page: 1 1\n/BlockFont findfont 40 scalefont setfont 72 700 moveto ({text}) show showpage\n"
+            "%%EOF\n").encode("ascii")
+
+
+def pdf_text(*pages):
+    """A minimal PDF showing one line of Helvetica text per page."""
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>", None]
+    kids = []
+    for text in pages:
+        stream = b"BT /F1 12 Tf 72 760 Td (" + text.encode("latin-1") + b") Tj ET"
+        page_id, content_id = len(objects) + 1, len(objects) + 2
+        objects.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents %d 0 R "
+                       b"/Resources << /Font << /F1 %d 0 R >> >> >>" % (content_id, 2 * len(pages) + 3))
+        objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+        kids.append(b"%d 0 R" % page_id)
+    objects[1] = b"<< /Type /Pages /Kids [" + b" ".join(kids) + b"] /Count %d >>" % len(pages)
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    out, offsets = b"%PDF-1.4\n", []
+    for number, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    return out + b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+
+
 OUT = HERE
 
 
@@ -154,6 +236,32 @@ def main(out_dir=HERE):
     write("ticket_ps_mid_job_changes.ps", ps(
         pages=3, setup=b"<< /PageSize [595 842] /Duplex true /Tumble false /NumCopies 2 /MediaPosition 1 >> setpagedevice\n")
         .replace(b"%%Page: 3 3\n", b"%%Page: 3 3\n<< /PageSize [612 792] /Duplex false >> setpagedevice\n"))
+
+    # --- page content (print-job-content) ----------------------------------
+    invoice = (REPO_ROOT / "testdata" / "invoice.pcl").read_bytes()
+    # a text run of the "Invoice #: 123" line, drawn with the driver's soft font;
+    # one character code is replaced by another code of the same font
+    assert invoice[16227:16233] == b'"#$%&\'', "fixture source changed"
+    write("content_invoice_one_char.pcl", invoice[:16229] + b"&" + invoice[16230:])
+    write("content_date_a.ps", ps_text(["Statement", "Date: 2026-11-28", "Balance: 120.00"]))
+    write("content_date_b.ps", ps_text(["Statement", "Date: 2026-11-29", "Balance: 120.00"]))
+    write("content_total_a.ps", ps_text(["Invoice 1001", "Items: 3"], ["Subtotal: 10.08", "Total: 12.00"]))
+    write("content_total_b.ps", ps_text(["Invoice 1001", "Items: 3"], ["Subtotal: 10.08", "Total: 13.00"]))
+    near = ["The quick brown fox jumps over the lazy dog near the river bank.",
+            "Payment is due within thirty days of the invoice date shown above.",
+            "Please quote the customer number 40417 with every payment you make.",
+            "Thank you for your business and the trust you place in our service."]
+    write("content_near_a.ps", ps_text(near))
+    write("content_near_b.ps", ps_text(near[:2] + [near[2].replace("40417", "40411")] + near[3:]))
+    write("content_red_page2.ps", ps_text(["Page one is black"], ["Page two has a red box"],
+                                          extra={2: b"1 0 0 setrgbcolor 72 500 200 100 rectfill"}))
+    write("content_raster.pcl", pcl_raster_text("TASTE TEST"))
+    write("content_type3_names.ps", ps_type3_text("STATE TASTE TEST SEAT EAST"))
+    write("content_pages.pdf", pdf_text("Page 1", "Page 2"))
+    # a renderable PCL XL session: Measure inch, 600 units, BeginSession, one empty A4 page, EndSession
+    xl_session = (b") HP-PCL XL;2;0\n" b"\xc0\x00\xf8\x86" b"\xd1\x58\x02\x58\x02\xf8\x89" b"\xc0\x00\xf8\x8f"
+                  b"\x41" b"\xc0\x00\xf8\x28\xc0\x02\xf8\x25\x43" b"\x44" b"\x42")
+    write("content_two_jobs.pcl", pjl() + pcl5(b"Page one") + UEL + pjl(language=b"PCLXL") + xl_session + UEL)
 
 
 if __name__ == "__main__":

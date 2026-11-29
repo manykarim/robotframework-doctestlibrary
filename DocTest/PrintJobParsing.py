@@ -310,12 +310,20 @@ XL_ATTRIBUTES = {0x24: "MediaDestination", 0x25: "MediaSize", 0x26: "MediaSource
 _XL_DUPLEX = {0: "duplex_horizontal", 1: "duplex_vertical"}
 
 
+XL_EMBEDDED_DATA = -1  # pseudo-operator for embedded data (``with_data=True``)
+
+
 class PclXlError(ValueError):
     """A PCL XL stream that cannot be decoded."""
 
 
-def iter_pclxl(data: bytes) -> Iterator[Tuple[int, Dict[int, object]]]:
-    """Decode a PCL XL stream into ``(operator, {attribute_id: value})``."""
+def iter_pclxl(data: bytes, with_data: bool = False) -> Iterator[Tuple[int, Dict[int, object]]]:
+    """Decode a PCL XL stream into ``(operator, {attribute_id: value})``.
+
+    With ``with_data``, each embedded data block (downloaded font headers and
+    characters, raster rows) is yielded as ``(XL_EMBEDDED_DATA, {0: bytes})``
+    right after the operator it belongs to; otherwise it is skipped.
+    """
     header = data.find(b"HP-PCL XL")
     if header < 1:
         raise PclXlError("PCL XL stream header not found")
@@ -372,10 +380,17 @@ def iter_pclxl(data: bytes) -> Iterator[Tuple[int, Dict[int, object]]]:
             elif tag == 0xF9:
                 attributes[struct.unpack_from(endian + "H", data, i)[0]] = value
                 i += 2
-            elif tag == 0xFA:
-                i += 4 + struct.unpack_from(endian + "I", data, i)[0]
-            elif tag == 0xFB:
-                i += 1 + data[i]
+            elif tag in (0xFA, 0xFB):
+                if tag == 0xFA:
+                    length, i = struct.unpack_from(endian + "I", data, i)[0], i + 4
+                else:
+                    length, i = data[i], i + 1
+                if with_data:
+                    blob = data[i:i + length]
+                    if len(blob) < length:
+                        raise PclXlError(f"truncated embedded data at offset {i}")
+                    yield XL_EMBEDDED_DATA, {0: blob}
+                i += length
             elif tag in _XL_WHITESPACE:
                 continue
             elif 0x41 <= tag <= 0xBF:
@@ -604,12 +619,53 @@ _COUNT_PAGES = ("<< /EndPage { exch pop 2 ne dup { (" + _PAGE_MARKER + "\\n) pri
                 "setpagedevice")
 
 
+GHOSTPCL_COMMANDS = ("pcl6", "gpcl6win64", "gpcl6win32", "gpcl6")
+
+
 def find_ghostscript() -> Optional[str]:
     for name in GHOSTSCRIPT_COMMANDS:
         path = shutil.which(name)
         if path:
             return path
     return None
+
+
+def find_ghostpcl() -> Optional[str]:
+    for name in GHOSTPCL_COMMANDS:
+        path = shutil.which(name)
+        if path:
+            return path
+    return None
+
+
+_RENDERER_VERSIONS: Dict[str, str] = {}
+_GHOSTPCL_VERSION = re.compile(r"Version:\s*(\S+)")
+
+
+def renderer_version(command: str) -> str:
+    """Version of a Ghostscript or GhostPCL executable, or ``unknown``.
+
+    Ghostscript reports it with ``--version``; GhostPCL has no such switch
+    and prints ``Version: X.Y.Z`` in its ``-h`` usage text.
+    """
+    if command in _RENDERER_VERSIONS:
+        return _RENDERER_VERSIONS[command]
+    version = "unknown"
+    try:
+        result = subprocess.run([command, "--version"], capture_output=True, timeout=60)
+        output = (result.stdout + result.stderr).decode("latin-1", errors="replace")
+        first = output.strip().splitlines()[0].strip() if output.strip() else ""
+        if result.returncode == 0 and re.fullmatch(r"\d+(\.\d+)+", first):
+            version = first
+        else:
+            result = subprocess.run([command, "-h"], capture_output=True, timeout=60)
+            match = _GHOSTPCL_VERSION.search((result.stdout + result.stderr).decode("latin-1", errors="replace"))
+            if match:
+                version = match.group(1)
+    except Exception:  # the version is informational; looking it up must never break a render
+        pass
+    _RENDERER_VERSIONS[command] = version
+    return version
 
 
 def count_postscript_pages(path: str) -> int:

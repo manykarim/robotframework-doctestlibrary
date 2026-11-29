@@ -1,6 +1,7 @@
 *** Settings ***
 Library    DocTest.VisualTest    take_screenshots=True        DPI=72
 Library    DocTest.PrintJobTests
+Library    OperatingSystem
 
 
 *** Variables ***
@@ -117,3 +118,47 @@ Compare Print Job Tickets with a tray mapping across languages
     ${trays}    Create Dictionary    pcl5:4=drawer2    ps:Tray2=drawer2
     ${mapping}    Create Dictionary    input_tray=${trays}
     Compare Print Job Tickets    ${PJ_DIR}/ticket_tray4.pcl    ${PJ_DIR}/ticket_ps_inputslot_tray2.ps    ignore_properties=pjl,orientation,duplex,paper_size    mapping=${mapping}
+
+Get Print Job Text of a driver-generated PCL invoice
+    ${text}    Get Print Job Text    ${TESTDATA_DIR}/invoice.pcl
+    Should Contain    ${text}    Invoice #: 123
+    Get Print Job Text    ${TESTDATA_DIR}/invoice.pcl    1    contains    Website design $300.00
+
+Print Job Should Contain Text of a PostScript job
+    Print Job Should Contain Text    ${PJ_DIR}/content_total_a.ps    Invoice 1001    Total: 12.00
+    Run Keyword And Expect Error    *does not contain: Credit note*    Print Job Should Contain Text    ${PJ_DIR}/content_total_a.ps    Credit note
+
+Compare Print Job Text of the same driver output with a removed logo
+    Compare Print Job Text    ${TESTDATA_DIR}/invoice.pcl    ${TESTDATA_DIR}/invoice_no_logo.pcl
+
+Compare Print Job Text finds a one character change
+    Run Keyword And Expect Error    *page 1: - Invoice*    Compare Print Job Text    ${TESTDATA_DIR}/invoice.pcl    ${PJ_DIR}/content_invoice_one_char.pcl
+
+Compare Print Job Text ignores volatile lines
+    Compare Print Job Text    ${PJ_DIR}/content_date_a.ps    ${PJ_DIR}/content_date_b.ps    ignore_patterns=Date: .*
+    Run Keyword And Expect Error    *page 1: + Date: 2026-11-29*    Compare Print Job Text    ${PJ_DIR}/content_date_a.ps    ${PJ_DIR}/content_date_b.ps
+
+Compare Print Job Text of a print job and a PDF
+    Compare Print Job Text    ${PJ_DIR}/ps_09_two_pages.ps    ${PJ_DIR}/content_pages.pdf
+
+Convert Print Job To Pdf and compare the PDF
+    ${pdf}    Convert Print Job To Pdf    ${TESTDATA_DIR}/invoice.pcl    ${OUTPUT_DIR}/converted/invoice.pcl.pdf
+    ${again}    Convert Print Job To Pdf    ${TESTDATA_DIR}/invoice.pcl    ${OUTPUT_DIR}/converted/again.pdf
+    ${first}    Get Binary File    ${pdf}
+    ${second}    Get Binary File    ${again}
+    Should Be Equal    ${first}    ${second}
+    Compare Print Job Text    ${pdf}    ${TESTDATA_DIR}/invoice_no_logo.pcl
+
+Compare Print Job Ink Coverage detects the removed logo
+    Compare Print Job Ink Coverage    ${TESTDATA_DIR}/invoice.pcl    ${TESTDATA_DIR}/invoice.pcl
+    Run Keyword And Expect Error    *page 1: C*    Compare Print Job Ink Coverage    ${TESTDATA_DIR}/invoice.pcl    ${TESTDATA_DIR}/invoice_no_logo.pcl    tolerance=0.001
+
+Print Job Should Be Monochrome
+    Print Job Should Be Monochrome    ${TESTDATA_DIR}/invoice.pcl
+    Run Keyword And Expect Error    *prints in colour on page(s) 2*    Print Job Should Be Monochrome    ${PJ_DIR}/content_red_page2.ps
+
+Get Print Job Content assigns pages to jobs
+    ${content}    Get Print Job Content    ${PJ_DIR}/content_two_jobs.pcl
+    Should Be Equal As Integers    ${content}[page_count]    2
+    Should Be Equal As Integers    ${content}[pages][1][job]    1
+    Should Be Equal    ${content}[pages][0][method]    direct

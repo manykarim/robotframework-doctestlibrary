@@ -755,6 +755,58 @@ PostScript migration prints like the PCL original
 
 A failing comparison lists every difference, e.g. `page 3: input_tray pcl5:4 → auto`.
 
+### Compare the text and content of print jobs
+
+`Get Print Job Text` returns the text of a PCL 5, PCL XL or PostScript job (or a PDF), page by page in reading order.
+
+Text drawn with fonts a driver downloaded usually has character codes that are not characters, so reading it directly gives garbage such as `!"#$%&`. Every page is therefore read with the first of these methods that can decode it:
+
+| Method | Used for |
+|---|---|
+| `direct` | Fonts whose codes are real characters. Fonts that look re-encoded are accepted only when OCR confirms them. |
+| `font_match` | PCL XL TrueType fonts the driver downloaded, identified by their character widths against installed fonts and the fonts in `font_dirs`. |
+| `glyph_vote` | Other downloaded fonts. Each glyph shape is mapped to a character by OCR majority vote. |
+| `ocr` | Pages without a usable text layer, e.g. raster output. The page is read in its best orientation. |
+
+When two jobs are compared, glyphs with the same shape decode to the same character in both. Jobs from the same driver are therefore compared exactly, even where OCR is involved.
+
+Jobs from different drivers or languages (PCL against PostScript, or a job against its source PDF) depend on the decoding quality. A failing comparison reports the method and confidence of each page, and `similarity` accepts near matches.
+
+OCR uses Tesseract's English model, so accented letters decoded by OCR lose their accents.
+
+```RobotFramework
+*** Settings ***
+Library    DocTest.PrintJobTests
+
+*** Test Cases ***
+Invoice shows the right total
+    Print Job Should Contain Text    invoice.pcl    Invoice #: 123    Total
+    Get Print Job Text    invoice.pcl    1    contains    Total
+
+Text did not change
+    Compare Print Job Text    reference.pcl    candidate.pcl    ignore_patterns=Date: .*
+
+Print job matches its PDF source
+    Compare Print Job Text    invoice.pdf    invoice.pcl    similarity=0.98
+
+Ink and colour
+    Compare Print Job Ink Coverage    reference.pcl    candidate.pcl    tolerance=0.001
+    Print Job Should Be Monochrome    statement.pcl
+
+Keep a PDF of the job
+    ${pdf}    Convert Print Job To Pdf    invoice.pcl
+```
+
+A failing text comparison lists the changed lines, e.g. `page 2: - Total: 12.00` and `page 2: + Total: 13.00`.
+
+`Get Print Job Content` returns per page:
+- the text lines, method and confidence;
+- a text fingerprint and an image fingerprint;
+- the ink coverage;
+- the job (UEL/PJL section) the page belongs to.
+
+It also returns the renderer and its version. Every render logs the renderer version, and comparing a job with a PDF made by another Ghostscript version logs a warning, because renderer versions can differ in output. Fingerprints depend on the renderer version too.
+
 ### Using pabot to run tests in parallel
 
 Document Testing can be run in parallel using [pabot](https://pabot.org/).  
