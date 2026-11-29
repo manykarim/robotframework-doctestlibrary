@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import unicodedata
+import urllib.parse
 from contextlib import contextmanager
 from functools import lru_cache
 from typing import Dict, FrozenSet, Iterator, List, Optional, Tuple
@@ -33,6 +34,11 @@ _CODE = r"(?:script/[A-Za-z_]+|[a-z]{3}(?:_[a-z]+)*)"
 _LANGUAGE = re.compile(rf"^{_CODE}(?:\+{_CODE})*$")
 _DOWNLOAD_TIMEOUT = 120
 _CHUNK = 64 * 1024
+# Models are only ever fetched from this commit; the packaged manifest lists their sizes and SHA-256
+MODEL_REPOSITORY = "tesseract-ocr/tessdata_fast"
+MODEL_COMMIT = "87416418657359cb625c412a48b6e1d6d41c29bd"
+_MODEL_BASE_URL = f"https://raw.githubusercontent.com/{MODEL_REPOSITORY}/{MODEL_COMMIT}/"
+_MODEL_NAME = re.compile(r"^(?:script/)?[A-Za-z_]+$")
 
 
 class OcrModelError(AssertionError):
@@ -188,14 +194,15 @@ def _replace(tmp: str, target: str) -> None:
 def download_model(model: str, directory: str) -> str:
     """Download one model from the pinned commit into ``directory``, verified against the manifest."""
     entry = manifest()["models"].get(model)
-    if entry is None:
+    if entry is None or not _MODEL_NAME.match(model):
         raise OcrModelError(f"'{model}' is not a known Tesseract language model")
     size, digest = entry
-    url = f"https://raw.githubusercontent.com/{manifest()['repository']}/{manifest()['commit']}/{model}.traineddata"
+    url = _MODEL_BASE_URL + urllib.parse.quote(model, safe="/") + ".traineddata"
     target = _model_file(directory, model)
-    os.makedirs(directory, exist_ok=True)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
     logger.info("Downloading Tesseract language model %s (%d kB) into %s", model, size // 1024, directory)
-    fd, tmp = tempfile.mkstemp(prefix=f".{model}-", suffix=".part", dir=directory)
+    fd, tmp = tempfile.mkstemp(prefix=f".{os.path.basename(target)}-", suffix=".part",
+                               dir=os.path.dirname(target))
     os.close(fd)
     try:
         sha, received = hashlib.sha256(), 0

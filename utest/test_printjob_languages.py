@@ -94,7 +94,8 @@ def model_store(tmp_path, monkeypatch):
     cache = tmp_path / "cache"
     payload = b"deu model bytes"
     manifest = {"repository": "tesseract-ocr/tessdata_fast", "commit": "abc",
-                "models": {"deu": [len(payload), hashlib.sha256(payload).hexdigest()]}}
+                "models": {"deu": [len(payload), hashlib.sha256(payload).hexdigest()],
+                           "script/Latin": [len(payload), hashlib.sha256(payload).hexdigest()]}}
     monkeypatch.setenv("DOCTEST_TESSDATA_DIR", str(cache))
     monkeypatch.delenv("DOCTEST_OCR_DOWNLOAD", raising=False)
     monkeypatch.setattr(models, "installed_models", lambda tessdata_dir=None: (str(system), frozenset({"eng"})))
@@ -120,7 +121,7 @@ def test_missing_model_is_downloaded_once_and_installed_ones_copied(model_store)
     assert models.ensure_models("deu+eng") == str(cache)
     assert (cache / "deu.traineddata").read_bytes() == b"deu model bytes"
     assert (cache / "eng.traineddata").read_bytes() == b"eng model"
-    assert served["urls"] == ["https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/abc/deu.traineddata"]
+    assert served["urls"] == [f"https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/{models.MODEL_COMMIT}/deu.traineddata"]
     assert models.ensure_models("deu") == str(cache)
     assert len(served["urls"]) == 1
     assert not [p for p in cache.iterdir() if p.suffix == ".part"]
@@ -134,6 +135,15 @@ def test_corrupt_downloads_are_discarded(model_store, payload):
         models.ensure_models("deu")
     assert not (cache / "deu.traineddata").exists()
     assert not [p for p in cache.iterdir() if p.suffix == ".part"]
+
+
+def test_script_models_are_downloaded_into_their_subdirectory(model_store):
+    _system, cache, served = model_store
+    assert models.ensure_models("script/Latin") == str(cache)
+    assert (cache / "script" / "Latin.traineddata").read_bytes() == b"deu model bytes"
+    assert served["urls"] == [
+        f"https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/{models.MODEL_COMMIT}/script/Latin.traineddata"]
+    assert not [p for p in cache.rglob("*.part")]
 
 
 def test_downloads_can_be_disabled(model_store, monkeypatch):
@@ -153,7 +163,7 @@ def test_unknown_models_are_never_downloaded(model_store):
 
 def test_packaged_manifest_pins_official_models():
     manifest = models.manifest()
-    assert manifest["repository"] == "tesseract-ocr/tessdata_fast" and len(manifest["commit"]) == 40
+    assert manifest["repository"] == models.MODEL_REPOSITORY and manifest["commit"] == models.MODEL_COMMIT
     assert {"eng", "deu", "fra", "rus", "chi_sim", "jpn", "heb", "ara", "hin"} <= set(manifest["models"])
     size, digest = manifest["models"]["deu"]
     assert size > 100000 and len(digest) == 64
