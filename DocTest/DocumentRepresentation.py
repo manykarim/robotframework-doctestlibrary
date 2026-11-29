@@ -22,7 +22,14 @@ import tempfile
 import shutil
 import subprocess
 import time
-from DocTest.PrintJobParsing import find_ghostpcl, find_ghostscript, read_pcl_pages, renderer_version
+from DocTest.PrintJobParsing import (
+    PclXlError,
+    find_ghostpcl,
+    find_ghostscript,
+    pclxl_resident_fonts,
+    read_pcl_pages,
+    renderer_version,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1058,8 +1065,22 @@ def run_print_job_renderer(args: List[str], renderer: str, source) -> str:
     if marker is not None:
         raise AssertionError(
             f"Rendering {source} with {renderer} reported an interpreter error "
-            f"('{marker}'). Renderer output: {output[-800:]}")
+            f"('{marker}').{_resident_font_note(source, output)} Renderer output: {output[-800:]}")
     return output
+
+
+def _resident_font_note(source, output: str) -> str:
+    """Names the printer-resident fonts a PCL XL job selects when GhostPCL fails on an undefined font."""
+    if "error code -945" not in output:
+        return ""
+    try:
+        names = pclxl_resident_fonts(Path(source).read_bytes())
+    except (OSError, ValueError, PclXlError):
+        return ""
+    if not names:
+        return ""
+    return (" The job selects printer font(s) " + ", ".join(f"'{n}'" for n in names)
+            + " without downloading them; the renderer does not provide all of them.")
 
 
 def require_rendered_pages(count: int, renderer: str, source, output: str) -> None:

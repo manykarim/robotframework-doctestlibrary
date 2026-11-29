@@ -30,10 +30,12 @@ class _SchemeValidatingRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _open_url(url):
+def _open_url(url, timeout=None):
     """Open ``url`` for reading, re-validating the scheme on every redirect hop."""
     opener = urllib.request.build_opener(_SchemeValidatingRedirectHandler())
-    return opener.open(url)
+    if timeout is None:
+        return opener.open(url)
+    return opener.open(url, timeout=timeout)
 
 
 def is_url(url, allowed_schemes=None):

@@ -208,6 +208,12 @@
         "kind": "POSITIONAL_OR_NAMED",
         "name": "font_dirs",
         "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "ocr_language",
+        "required": false
       }
     ],
     "Compare Print Job Tickets": [
@@ -274,6 +280,12 @@
         "kind": "POSITIONAL_OR_NAMED",
         "name": "output",
         "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "font_dirs",
+        "required": false
       }
     ],
     "Get Pcl Print Job": [
@@ -293,6 +305,26 @@
       }
     ],
     "Get Print Job Content": [
+      {
+        "default": null,
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "print_job",
+        "required": true
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "font_dirs",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "ocr_language",
+        "required": false
+      }
+    ],
+    "Get Print Job Fonts": [
       {
         "default": null,
         "kind": "POSITIONAL_OR_NAMED",
@@ -341,6 +373,12 @@
         "default": "None",
         "kind": "POSITIONAL_OR_NAMED",
         "name": "font_dirs",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "ocr_language",
         "required": false
       }
     ],
@@ -401,6 +439,12 @@
         "default": "None",
         "kind": "NAMED_ONLY",
         "name": "font_dirs",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "NAMED_ONLY",
+        "name": "ocr_language",
         "required": false
       }
     ],
