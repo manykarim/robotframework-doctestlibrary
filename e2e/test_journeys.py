@@ -107,7 +107,7 @@ def test_j3_mask_from_diff_recompare_save_rerun(page: Page, server_url, workspac
     page.click('[data-testid="next-region"]')
     with page.expect_navigation():
         page.click('[data-testid="add-mask-from-region"]')
-    expect(page.get_by_test_id("editor-dpi")).to_be_visible()
+    expect(page.locator(".editor-canvas canvas").first).to_be_visible()
     expect(page.get_by_test_id("mask-row-0")).to_contain_text("coordinates")
 
     # the seeded region may not cover all diffs — import masks covering all
@@ -178,7 +178,7 @@ def test_j5_file_browser_picks_document_and_mask_target(page: Page, server_url, 
     page.click('[data-testid="browse-doc"]')
     _browse_to(page, workspace, "j5browse", "artifacts", "reference.png")
     expect(page.get_by_test_id("doc-file")).to_have_value(str(artifacts / "reference.png"))
-    expect(page.get_by_test_id("editor-dpi")).to_be_visible()
+    expect(page.locator(".editor-canvas canvas").first).to_be_visible()
 
     # pick the masks.json target via the save-mode browser
     page.click('[data-testid="browse-mask"]')
@@ -210,7 +210,7 @@ def test_j6_upload_local_image_and_edit_masks(page: Page, server_url, workspace)
 
     page.set_input_files('[data-testid="upload-input"]', str(REF_IMAGE))
     expect(page.get_by_test_id("editor-message")).to_contain_text("Uploaded birthday_1080.png")
-    expect(page.get_by_test_id("editor-dpi")).to_be_visible()
+    expect(page.locator(".editor-canvas canvas").first).to_be_visible()
     # uploaded path landed in the document field, masks.json suggested next to it
     doc_value = page.get_by_test_id("doc-file").input_value()
     assert "uploads" in doc_value and doc_value.endswith("birthday_1080.png")
@@ -239,7 +239,7 @@ def test_j7_typing_pattern_mask_never_errors(page: Page, server_url, workspace):
 
     page.goto(f"{server_url}/#/editor")
     page.set_input_files('[data-testid="upload-input"]', str(REF_IMAGE))
-    expect(page.get_by_test_id("editor-dpi")).to_be_visible()
+    expect(page.locator(".editor-canvas canvas").first).to_be_visible()
 
     page.click('[data-testid="add-pattern-mask"]')
     pattern_input = page.locator('[data-testid="prop-pattern"]')

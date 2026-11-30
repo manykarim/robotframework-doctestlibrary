@@ -59,7 +59,7 @@ def test_every_differing_page_is_reported(three_page_pair):
     raised, lines = _compare_and_capture(reference, candidate)
 
     assert raised == FAILURE_MESSAGE
-    diff_lines = [line for line in lines if "Visual differences detected. SSIM" in line]
+    diff_lines = [line for line in lines if "Visual differences detected. Difference score" in line]
     assert len(diff_lines) == 2, f"expected one line per differing page, got {diff_lines}"
     assert any(line.startswith("Page 1: ") for line in diff_lines)
     assert any(line.startswith("Page 3: ") for line in diff_lines)

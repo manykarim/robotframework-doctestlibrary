@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api, assetUrl, BASELINE_LABELS, ComparisonDetail, Page, Region } from "./api";
-import { useViewTransform, ZoomPane } from "./ZoomPane";
+import {
+  api, assetUrl, BASELINE_LABELS, ComparisonDetail, formatScore, hasRenderedDocument, Page,
+  pageNotes, Region, SCORE_HELP,
+} from "./api";
+import { useFitToPane, useViewTransform, ZoomPane } from "./ZoomPane";
 
 type Mode = "side-by-side" | "overlay" | "blink" | "swipe" | "highlight";
 const MODES: Mode[] = ["side-by-side", "overlay", "blink", "swipe", "highlight"];
@@ -114,7 +117,9 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
         {!!detail.rendering_only && (
           <span className="badge assessment" data-testid="rendering-only-badge">rendering-only</span>
         )}
-        {dpi && <span className="dpi-banner" data-testid="dpi-banner">DPI {dpi}</span>}
+        {dpi && hasRenderedDocument(sidecar) && (
+          <span className="dpi-banner" data-testid="dpi-banner">DPI {dpi}</span>
+        )}
         <ContextChips context={detail.sidecar_json?.context} />
       </div>
 
@@ -185,6 +190,7 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
           {page && (
             <PageViewer
               page={page}
+              notes={pageNotes(sidecar, page.page_no)}
               mode={mode}
               highlight={regionIndex >= 0 ? regions[regionIndex] : null}
             />
@@ -242,7 +248,10 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
           <strong>History (same test across runs)</strong>
           <table className="grid history-table">
             <thead>
-              <tr><th>Run</th><th>Imported</th><th>Status</th><th>Review</th><th>Score</th></tr>
+              <tr>
+                <th>Run</th><th>Imported</th><th>Status</th><th>Review</th>
+                <th title={SCORE_HELP}>Difference</th>
+              </tr>
             </thead>
             <tbody>
               {history.map((entry) => (
@@ -257,7 +266,9 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
                   <td>{entry.imported_at}</td>
                   <td><span className={`badge ${entry.status}`}>{entry.status}</span></td>
                   <td><span className={`badge ${entry.review_state}`}>{entry.review_state}</span></td>
-                  <td>{entry.score != null ? Number(entry.score).toFixed(4) : "—"}</td>
+                  <td data-testid={`history-score-${entry.comparison_id}`}>
+                    {entry.score != null ? formatScore(entry.score) : "—"}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -425,16 +436,18 @@ function FindingsView({ sidecar }: { sidecar: any }) {
 /** A created, updated or missing baseline: the capture alone. */
 function SingleImageView({ page, event }: { page: Page; event?: string }) {
   const view = useViewTransform();
+  const rootRef = useRef<HTMLDivElement>(null);
+  const { imageProps } = useFitToPane(view, rootRef, page.id);
   const text: Record<string, string> = {
     created: "This capture was stored as the new baseline.",
     updated: "This capture replaced the baseline (reference run).",
     missing: "No baseline exists. Accept to store this capture as the baseline.",
   };
   return (
-    <div className="viewer" data-testid="single-image">
+    <div className="viewer" data-testid="single-image" ref={rootRef}>
       <p className="note">{(event && text[event]) || "Capture"}</p>
       <ZoomPane view={view} testid="pane-single">
-        <img src={assetUrl(page.images["candidate"])} />
+        <img src={assetUrl(page.images["candidate"])} {...imageProps} />
       </ZoomPane>
     </div>
   );
@@ -478,7 +491,12 @@ function editorLink(detail: ComparisonDetail, region: Region, dpi?: number): str
   return `#/editor?${params.toString()}`;
 }
 
-function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlight: Region | null }) {
+function PageViewer({ page, notes, mode, highlight }: {
+  page: Page;
+  notes: string[];
+  mode: Mode;
+  highlight: Region | null;
+}) {
   const ref = page.images["reference"];
   const cand = page.images["candidate"];
   const diff = page.images["diff"];
@@ -489,23 +507,14 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
   const [showRegions, setShowRegions] = useState(true);
   const view = useViewTransform();
   const paneAreaRef = useRef<HTMLDivElement>(null);
-  const fittedFor = useRef<number | null>(null);
+  // Fit is measured on the pane on screen: on the page's first image load,
+  // on Fit, and (while still fitted) after a mode switch or pane resize.
+  const { imageProps: fitProps, fitNow, refit } = useFitToPane(view, paneAreaRef, page.id);
 
-  // Fit the page into the pane once per page — on first image load (or
-  // immediately when the browser already has it cached).
-  const fitToImage = (img: HTMLImageElement | null) => {
-    if (!img || !img.complete || !img.naturalWidth) return;
-    if (fittedFor.current === page.id) return;
-    const pane = paneAreaRef.current?.querySelector(".zoom-pane");
-    if (!pane) return;
-    const rect = pane.getBoundingClientRect();
-    view.fitTo(img.naturalWidth, img.naturalHeight, rect.width, rect.height);
-    fittedFor.current = page.id;
-  };
-  const fitProps = {
-    ref: fitToImage,
-    onLoad: (e: React.SyntheticEvent<HTMLImageElement>) => fitToImage(e.currentTarget),
-  };
+  useEffect(() => {
+    refit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
 
   useEffect(() => {
     if (mode !== "blink") return;
@@ -566,9 +575,17 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
     );
   }, [highlight, showRegions, page.regions, view.transform.scale]);
 
+  const pageInfo = (
+    <>
+      <NoRegionsNotice page={page} />
+      <PageNotes notes={notes} />
+    </>
+  );
+
   if (!ref || !cand) {
     return (
       <div className="viewer">
+        {pageInfo}
         {Object.entries(page.images).map(([kind, token]) => (
           <div key={kind}>
             <p className="note">{kind}</p>
@@ -581,8 +598,9 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
 
   return (
     <div className="viewer" data-testid={`viewer-${mode}`} ref={paneAreaRef}>
+      {pageInfo}
       <div className="toolbar viewer-controls">
-        <button data-testid="fit-button" onClick={() => view.reset()}>Fit</button>
+        <button data-testid="fit-button" onClick={fitNow}>Fit</button>
         <button data-testid="actual-size-button" onClick={() => view.actualSize()}>100%</button>
         <label className="note">
           <input
@@ -609,7 +627,7 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
             <p className="note">Candidate</p>
             <ZoomPane view={view} testid="pane-candidate">
               <div className="overlay-wrap">
-                <img src={assetUrl(cand)} />
+                <img src={assetUrl(cand)} {...fitProps} />
                 {overlays}
               </div>
             </ZoomPane>
@@ -618,7 +636,7 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
             <div className="viewer-col">
               <p className="note">Diff</p>
               <ZoomPane view={view} testid="pane-diff">
-                <img src={assetUrl(diff)} />
+                <img src={assetUrl(diff)} {...fitProps} />
               </ZoomPane>
             </div>
           )}
@@ -639,7 +657,7 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
           <ZoomPane view={view} testid="pane-overlay">
             <div className="overlay-wrap">
               <img src={assetUrl(ref)} {...fitProps} />
-              <img className="cand" src={assetUrl(cand)} style={{ opacity: overlayOpacity / 100 }} />
+              <img className="cand" src={assetUrl(cand)} {...fitProps} style={{ opacity: overlayOpacity / 100 }} />
               {overlays}
             </div>
           </ZoomPane>
@@ -649,7 +667,7 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
         <ZoomPane view={view} testid="pane-blink">
           <div className="overlay-wrap">
             <img src={assetUrl(ref)} {...fitProps} style={{ visibility: blinkOn ? "hidden" : "visible" }} />
-            <img className="cand" src={assetUrl(cand)} style={{ visibility: blinkOn ? "visible" : "hidden" }} />
+            <img className="cand" src={assetUrl(cand)} {...fitProps} style={{ visibility: blinkOn ? "visible" : "hidden" }} />
             {overlays}
           </div>
         </ZoomPane>
@@ -670,7 +688,7 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
             <div className="swipe-wrap">
               <img src={assetUrl(ref)} {...fitProps} />
               <div className="clip" style={{ clipPath: `inset(0 ${100 - swipe}% 0 0)` }}>
-                <img src={assetUrl(cand)} />
+                <img src={assetUrl(cand)} {...fitProps} />
               </div>
               {overlays}
             </div>
@@ -686,11 +704,49 @@ function PageViewer({ page, mode, highlight }: { page: Page; mode: Mode; highlig
         </ZoomPane>
       )}
       <p className="note">
-        SSIM: {page.score?.toFixed(6) ?? "n/a"} | threshold: {page.threshold ?? "n/a"} | regions:{" "}
+        <span title={SCORE_HELP} data-testid="page-score">
+          Difference (1 − SSIM): {formatScore(page.score)}
+        </span>{" "}
+        | threshold: {page.threshold ?? "n/a"} | regions:{" "}
         {page.regions.length} | zoom:{" "}
         <span data-testid="zoom-level">{view.transform.scale.toFixed(2)}×</span>
       </p>
     </div>
+  );
+}
+
+/** A failing page whose difference has no outlined region: say so, and point
+ *  only to views this page actually has (highlight draws nothing here). */
+function NoRegionsNotice({ page }: { page: Page }) {
+  if (page.status !== "FAIL" || page.regions.length > 0) return null;
+  const bothImages = !!page.images["reference"] && !!page.images["candidate"];
+  const diff = page.images["diff"];
+  const views = [
+    ...(bothImages ? ["blink", "overlay"] : []),
+    ...(diff ? ["the diff image"] : []),
+  ];
+  return (
+    <p className="warn" data-testid="no-regions-notice">
+      This page failed, but the difference could not be outlined as a region.
+      {views.length > 0 && <> Compare it with {views.join(", ").replace(/, ([^,]*)$/, " or $1")}.</>}
+      {diff && (
+        <>
+          {" "}
+          <a href={assetUrl(diff)} target="_blank" rel="noreferrer" data-testid="no-regions-diff-link">
+            Open diff image
+          </a>
+        </>
+      )}
+    </p>
+  );
+}
+
+function PageNotes({ notes }: { notes: string[] }) {
+  if (!notes.length) return null;
+  return (
+    <ul className="note page-notes" data-testid="page-notes">
+      {notes.map((note, index) => <li key={index}>{note}</li>)}
+    </ul>
   );
 }
 

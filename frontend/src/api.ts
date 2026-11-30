@@ -46,6 +46,45 @@ export interface Region {
   height: number;
 }
 
+/** A page score is a difference: 1 − SSIM (0 = identical), or the worst
+ *  block for block-based comparisons. Tiny values stay visible. */
+export function formatScore(score: number | null | undefined): string {
+  if (score == null) return "n/a";
+  const value = Number(score);
+  if (value === 0) return "0";
+  if (Math.abs(value) < 1e-4) return value.toExponential(1);
+  return String(Number(value.toPrecision(6)));
+}
+
+export const SCORE_HELP =
+  "Difference between the pages: 1 − SSIM, 0 means identical. " +
+  "Block-based comparisons report the worst block.";
+
+const RENDERED_FORMATS = new Set(["pdf", "pcl5", "pclxl", "ps"]);
+const RENDERED_EXTENSIONS = new Set(["pdf", "pcl", "pxl", "prn", "ps", "eps"]);
+
+/** True for documents rasterized at a DPI (PDF, PCL, PostScript); false for
+ *  images and screenshots. Results without `format` fall back to the extension. */
+export function isRenderedDocument(descriptor: any): boolean {
+  if (!descriptor) return false;
+  if (descriptor.format) return RENDERED_FORMATS.has(String(descriptor.format));
+  const path = String(descriptor.path ?? descriptor.url ?? "").split(/[?#]/)[0];
+  const extension = path.includes(".") ? path.split(".").pop()!.toLowerCase() : "";
+  return RENDERED_EXTENSIONS.has(extension);
+}
+
+/** Whether a comparison's documents have a meaningful rendering DPI. */
+export function hasRenderedDocument(sidecar: any): boolean {
+  return isRenderedDocument(sidecar?.reference) || isRenderedDocument(sidecar?.candidate);
+}
+
+/** Notes the result recorded for one page (not stored by the dashboard). */
+export function pageNotes(sidecar: any, pageNo: number): string[] {
+  const pages: any[] = Array.isArray(sidecar?.pages) ? sidecar.pages : [];
+  const record = pages.find((p) => Number(p?.page) === pageNo);
+  return Array.isArray(record?.notes) ? record.notes.map(String) : [];
+}
+
 export interface Page {
   id: number;
   page_no: number;

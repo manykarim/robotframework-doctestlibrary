@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Image as KonvaImage, Layer, Rect, Stage, Transformer } from "react-konva";
 import Konva from "konva";
-import { api, assetUrl, MaskEntry, Region } from "./api";
+import { api, assetUrl, isRenderedDocument, MaskEntry, Region } from "./api";
 import { FileBrowser } from "./FileBrowser";
 import { siblingPath } from "./paths";
 
@@ -256,6 +256,10 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
   };
 
   const effectiveDpi = dpi || 72;
+  // DPI only matters for rendered documents, or when a mask is in a physical unit
+  const showDpi =
+    isRenderedDocument({ path: docFile }) ||
+    masks.some((mask) => mask.type === "coordinates" && !!mask.unit && mask.unit !== "px");
 
   const uploadFile = async (file: File) => {
     setMessage(null);
@@ -355,7 +359,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
             <button disabled={pageNo >= pageCount} onClick={() => setPageNo(pageNo + 1)}>▶</button>
           </>
         )}
-        <span className="dpi-banner" data-testid="editor-dpi">DPI {effectiveDpi}</span>
+        {showDpi && <span className="dpi-banner" data-testid="editor-dpi">DPI {effectiveDpi}</span>}
         {diffRegions.length > 0 && (
           <label className="note">
             <input

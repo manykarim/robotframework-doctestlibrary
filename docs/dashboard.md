@@ -54,7 +54,7 @@ robot --variable DOCTEST_RESULT_JSON:True tests/
 
 An explicit `result_json` on an import wins over the variable, also when it is false.
 
-This writes one JSON file per comparison into `{OUTPUT_DIR}/doctest_results/` containing statuses, SSIM scores, diff regions, resolved masks, and separate per-page reference/candidate/diff renderings.
+This writes one JSON file per comparison into `{OUTPUT_DIR}/doctest_results/` containing statuses, difference scores (1 − SSIM), diff regions, resolved masks, and separate per-page reference/candidate/diff renderings.
 
 Runs **without** `result_json` can still be ingested: the dashboard falls back to scraping screenshot references from the log and shows those comparisons as **degraded** — combined images only, no per-page review, no accept, no diff-region navigation. The UI tells you exactly what is missing and how to enable it.
 
@@ -122,7 +122,11 @@ Housekeeping: runs can be **deleted** from the run list (dashboard records and a
 
    **Root cause**: with a diff region selected, *Explain region (text)* extracts and compares the text inside the region (reference vs candidate, via the library's own engine at the comparison's DPI) — showing *what* changed, not just where. Failing `Compare Pdf Documents` comparisons additionally render their differences as per-facet sections (text, metadata, structure, …).
 
-   Every mode supports **zoom** (mouse wheel, 0.25×–8×) and **pan** (drag), synchronized across side-by-side panes. Pages auto-fit the pane when opened; **Fit** / **100%** buttons and double-click (refit) switch between fitted and actual size, and jumping to a diff region centers it at the current zoom. All detected diff regions are outlined by default (toggleable via the *diff regions* checkbox); the selected region gets the solid highlight.
+   Every mode supports **zoom** (mouse wheel, 0.25×–8×, or lower when a tall page needs it to fit) and **pan** (drag), synchronized across side-by-side panes. Pages auto-fit the pane when opened. **Fit** and double-click fit the page into the pane on screen, and **100%** shows actual size. While the view is still fitted, switching modes or resizing the window refits it; once you zoom, pan or jump to a region, your view is kept. Jumping to a diff region centers it at the current zoom. All detected diff regions are outlined by default (toggleable via the *diff regions* checkbox); the selected region gets the solid highlight.
+
+   The score under the viewer and in the history is a **difference**: 1 − SSIM, so 0 means identical (block-based comparisons report the worst block). Very small differences are shown in scientific notation (`7.8e-6`) rather than rounded to zero. The rendering **DPI** chip appears only for PDF, PCL and PostScript documents, where it matters; screenshots and images have none.
+
+   A failing page always has somewhere to look: when every change is smaller than the region size, the library outlines the changed pixels individually and adds a page note saying so. Results without any region (older results, or images of different sizes) show a notice pointing to blink, overlay or the diff image, whichever the page has. Notes the library recorded for a page are listed above the viewer.
 
 3. Decide:
    - **Accept page / Accept document** — copies the candidate file over the reference (identical layout to a `REFERENCE_RUN`), records actor, reason, and SHA-256 before/after in the audit table, and marks the comparison `accepted`. For **multi-page PDFs**, page-level accept is impossible at file level — the UI offers document-level accept or mask creation instead, and never silently writes partial files. Accept is refused (no file is written) when there is no reference file (for example a ticket dictionary), when the reference was downloaded from a URL, or when reference and candidate are different formats (a PCL job cannot replace a PDF reference); paths outside the configured roots are refused with 403.
@@ -153,7 +157,7 @@ Open it via **Mask Editor** in the top bar, or — the fastest path — step to 
 
 The editor reads and writes the **exact mask schema** the library consumes (`IgnoreAreaManager`) — nothing proprietary:
 
-- **Coordinates masks** — draw by dragging on the page, move/resize with handles, or type exact values. The unit selector (`px`/`mm`/`cm`/`pt`) converts for display only using the **rendering DPI shown in the banner** (sourced from the comparison sidecar); the file stores whatever unit you chose.
+- **Coordinates masks** — draw by dragging on the page, move/resize with handles, or type exact values. The unit selector (`px`/`mm`/`cm`/`pt`) converts for display only using the **rendering DPI shown in the banner** (sourced from the comparison sidecar); the file stores whatever unit you chose. The banner appears for PDF, PCL and PostScript documents, and for images as soon as a mask uses mm, cm or pt.
 - **Area masks** — pick location (top/bottom/left/right) and percentage in the side panel; a translucent band previews the covered area live.
 - **Pattern masks** (`pattern`, `line_pattern`, `word_pattern`) — type a regex and watch the matched text regions highlight on the page within half a second. The preview runs the library's *own* text-extraction path (PDF text or OCR), so what you see is exactly what a test run will mask. If Tesseract is not installed, pattern preview is disabled with an explanation — other mask types keep working.
 
