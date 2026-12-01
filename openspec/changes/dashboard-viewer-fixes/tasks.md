@@ -36,4 +36,4 @@
 - [x] 5.1 Update `docs/dashboard.md` (fit behaviour, difference score, notice for pages without regions) and the result-sidecar description of the score in the docs
 - [x] 5.2 Run the full unit suite, the dashboard tests and the e2e suite locally, one suite at a time
 - [x] 5.3 Re-run the two-browser web demo, ingest it and verify by hand: Fit in every mode and window size, no DPI chip, difference labels, fallback regions on the Firefox form page
-- [ ] 5.4 CI green on the pull request
+- [x] 5.4 CI green on the pull request
