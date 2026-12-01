@@ -1026,7 +1026,7 @@ class VisualTest:
                         {
                             "ref_page": ref_page,
                             "cand_page": cand_page,
-                            "message": f"Visual differences detected. SSIM score: {score:.20f}",
+                            "message": f"Visual differences detected. Difference score (1 - SSIM): {score:.20f}",
                             "rectangles": diff_rectangles_cache,
                             "score": score,
                             "threshold": threshold,
@@ -1056,6 +1056,7 @@ class VisualTest:
                 if result_writer is not None:
                     images = dict(page_images)
                     regions_text: List[Dict[str, Any]] = []
+                    page_regions: List[Dict[str, int]] = []
                     if not similar:
                         diff_image_path = result_writer.save_page_image(
                             absolute_diff, ref_page.page_number, "diff"
@@ -1070,6 +1071,16 @@ class VisualTest:
                         if combined_path:
                             images["combined_with_diff"] = combined_path
                         rectangles = diff_rectangles_cache or []
+                        if not rectangles:
+                            # every change is below the region size: outline the
+                            # pixels so the review has somewhere to look
+                            rectangles = self._small_difference_regions(absolute_diff)
+                            if rectangles:
+                                page_notes.append(
+                                    f"{len(rectangles)} small difference(s) below the "
+                                    "region size were outlined individually"
+                                )
+                        page_regions = rectangles
                         images.update(result_writer.save_candidate_with_diff(
                             clean_candidate, rectangles, ref_page.page_number))
                         # Region text is free when PDF text is embedded; OCR-only
@@ -1093,7 +1104,7 @@ class VisualTest:
                         status="PASS" if similar else "FAIL",
                         score=score,
                         threshold=threshold,
-                        diff_regions=[] if similar else (diff_rectangles_cache or []),
+                        diff_regions=[] if similar else page_regions,
                         images=images,
                         notes=page_notes[:],
                         resolved_masks=ref_page.pixel_ignore_areas,
@@ -2510,6 +2521,75 @@ class VisualTest:
             for rect in rectangles
         ]
         return rectangles
+
+    SMALL_REGION_MIN_SIZE = 8
+    SMALL_REGION_LIMIT = 50
+
+    def _small_difference_regions(self, absolute_diff):
+        """Regions around changed pixels that `get_diff_rectangles` filters out.
+
+        Only for the review output of a failing page without rectangles:
+        boxes of at least 8x8 px, clamped to the page, overlaps merged,
+        strongest change first, at most 50. Deterministic for a given diff.
+        """
+        if absolute_diff is None:
+            return []
+        changed = (absolute_diff > 0).astype("uint8") * 255
+        # dilate only: an erode would shrink single pixels back to nothing
+        changed = cv2.dilate(changed, None, iterations=2)
+        contours, _ = cv2.findContours(changed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        height, width = absolute_diff.shape[:2]
+        boxes = []
+        for contour in contours:
+            x, y, w, h = cv2.boundingRect(contour)
+            boxes.append(self._padded_box(x, y, w, h, width, height))
+        boxes = self._merge_overlapping(boxes)
+        ranked = sorted(
+            boxes,
+            key=lambda b: (-int(absolute_diff[b[1]:b[3], b[0]:b[2]].max()),
+                           -(b[2] - b[0]) * (b[3] - b[1]), b[1], b[0]),
+        )
+        return [
+            {"x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0}
+            for x0, y0, x1, y1 in ranked[:self.SMALL_REGION_LIMIT]
+        ]
+
+    def _padded_box(self, x, y, w, h, width, height):
+        """(x0, y0, x1, y1) grown around its centre to the minimum size, inside the page."""
+        size = self.SMALL_REGION_MIN_SIZE
+        x0, y0, x1, y1 = x, y, x + w, y + h
+        if w < size:
+            x0 = x + w // 2 - size // 2
+            x1 = x0 + size
+        if h < size:
+            y0 = y + h // 2 - size // 2
+            y1 = y0 + size
+        # shift back inside the page before clamping, keeping the size where possible
+        x0, x1 = (x0 - min(x0, 0), x1 - min(x0, 0)) if x0 < 0 else (x0, x1)
+        x0, x1 = (x0 - (x1 - width), width) if x1 > width else (x0, x1)
+        y0, y1 = (y0 - min(y0, 0), y1 - min(y0, 0)) if y0 < 0 else (y0, y1)
+        y0, y1 = (y0 - (y1 - height), height) if y1 > height else (y0, y1)
+        return max(x0, 0), max(y0, 0), min(x1, width), min(y1, height)
+
+    @staticmethod
+    def _merge_overlapping(boxes):
+        """Merge overlapping (x0, y0, x1, y1) boxes until none overlap."""
+        boxes = sorted(boxes)
+        merged = True
+        while merged:
+            merged = False
+            result = []
+            for box in boxes:
+                for index, other in enumerate(result):
+                    if box[0] < other[2] and other[0] < box[2] and box[1] < other[3] and other[1] < box[3]:
+                        result[index] = (min(box[0], other[0]), min(box[1], other[1]),
+                                         max(box[2], other[2]), max(box[3], other[3]))
+                        merged = True
+                        break
+                else:
+                    result.append(box)
+            boxes = sorted(result)
+        return boxes
 
     def add_screenshot_to_log(self, image, suffix, original_size=False):
         if original_size:

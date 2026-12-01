@@ -380,7 +380,7 @@ The companion **doctest-dashboard** ships a visual mask editor with live preview
 
 ##### Machine-readable results for review tooling
 
-Enable `result_json=true` on `DocTest.VisualTest` / `DocTest.PdfTest` / `DocTest.WebVisualTest`, or set `${DOCTEST_RESULT_JSON}` to true for all DocTest libraries, to write a JSON sidecar per comparison into `{OUTPUT_DIR}/doctest_results/` (statuses, SSIM scores, diff regions, resolved masks, per-page renderings). The dashboard — and any other tooling — ingests these for review, accept/reject baseline management, and mask maintenance:
+Enable `result_json=true` on `DocTest.VisualTest` / `DocTest.PdfTest` / `DocTest.WebVisualTest`, or set `${DOCTEST_RESULT_JSON}` to true for all DocTest libraries, to write a JSON sidecar per comparison into `{OUTPUT_DIR}/doctest_results/` (statuses, difference scores (1 − SSIM), diff regions, resolved masks, per-page renderings). The dashboard — and any other tooling — ingests these for review, accept/reject baseline management, and mask maintenance:
 
 ```RobotFramework
 *** Settings ***

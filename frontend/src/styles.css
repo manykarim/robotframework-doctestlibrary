@@ -163,7 +163,7 @@ input, select, textarea {
 }
 .viewer { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
 .viewer .images { display: flex; gap: 12px; overflow: auto; position: relative; }
-.viewer .images img { max-width: 100%; border: 1px solid var(--border-strong); }
+/* images inside zoom panes render at natural size × scale; the pane draws the border */
 .pane { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; }
 .overlay-wrap { position: relative; display: inline-block; }
 .overlay-wrap img.cand { position: absolute; inset: 0; }
@@ -171,6 +171,8 @@ input, select, textarea {
 .swipe-wrap .clip { position: absolute; inset: 0; overflow: hidden; }
 .note { color: var(--text-dim); font-size: 13px; }
 .error { color: var(--danger-soft-text); background: var(--danger-soft); padding: 8px 12px; border-radius: var(--radius-sm); }
+.warn { color: var(--warn-text); background: var(--warn-bg); border: 1px solid var(--warn-border); padding: 8px 12px; border-radius: var(--radius-sm); margin: 0 0 12px; }
+.page-notes { margin: 0 0 12px; padding-left: 20px; }
 .success { color: var(--ok-soft-text); background: var(--ok-soft); padding: 8px 12px; border-radius: var(--radius-sm); }
 .editor-layout { display: flex; gap: 16px; align-items: flex-start; }
 .editor-canvas { border: 1px solid var(--border-strong); background: var(--page-backdrop); }
