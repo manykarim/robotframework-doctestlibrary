@@ -420,29 +420,22 @@ Accept differences if text content is the same from PDF Data
     Compare Images    Reference.pdf    Candidate.pdf    check_text_content=${true}    get_pdf_content=${true}
 ```
 
-#### Different options to detect moved parts/objects
+#### What counts as movement
 
-```RobotFramework
-*** Settings ***
-Library    DocTest.VisualTest   movement_detection=orb
+With `move_tolerance=N`, a page that differs passes only when every changed region is content that moved by at most N pixels (compared to the nearest whole pixel, so `(4, 4)` = 5.66 px fails with `N=5`):
 
-*** Test Cases ***
-Accept if parts are moved up to 20 pixels by pure visual check
-    Compare Images    Reference.jpg    Candidate.jpg    move_tolerance=20
-```	
+- each group of changed pixels is located in the other image within N pixels;
+- the content at that offset must reproduce the changed pixels; a changed digit, an added dot, a recoloured element or a thicker line is never accepted as movement, even when a similar shape lies a few pixels away;
+- moves below one pixel are accepted when the anti-aliasing just shifted (one edge darker, the other lighter);
+- small changes are checked too: a page never passes because its differences were too small to analyse.
+
+PDFs with text use the text positions (`movement_detection=text`, the default for them) unless a method is given explicitly. Known limits: an object moving over a textured background or over static content cannot be explained by one shift and fails; mask such areas instead.
+
+`movement_detection=orb` and `sift` are deprecated for movement checks and use the same check as `template` (they stay available for `Image Should Contain Template`).
 
 ```RobotFramework
 *** Settings ***
 Library    DocTest.VisualTest   movement_detection=template
-
-*** Test Cases ***
-Accept if parts are moved up to 20 pixels by pure visual check
-    Compare Images    Reference.jpg    Candidate.jpg    move_tolerance=20
-```	
-
-```RobotFramework
-*** Settings ***
-Library    DocTest.VisualTest   movement_detection=classic
 
 *** Test Cases ***
 Accept if parts are moved up to 20 pixels by pure visual check

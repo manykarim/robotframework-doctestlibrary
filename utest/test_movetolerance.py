@@ -173,10 +173,12 @@ def test_multiple_texts_with_sift(move_distance, tolerance):
         )
 
         # Text 3: Additional text shifted within tolerance between reference and candidate image
+        # The line is too wide for x=300, so add_text_to_image moves it left;
+        # at y=50 it would land on Text 1. Keep it below Text 2 instead.
         text3 = f"{random_text(8)} {random_text(8)}"
-        ref_image = add_text_to_image(ref_image, text3, (300, 50), font_scale=0.8)
+        ref_image = add_text_to_image(ref_image, text3, (300, 240), font_scale=0.8)
         cand_image = add_text_to_image(
-            cand_image, text3, (300, 50 + move_distance), font_scale=0.8
+            cand_image, text3, (300, 240 + move_distance), font_scale=0.8
         )
 
         # Save the images
@@ -294,11 +296,15 @@ def test_multiple_texts_with_template(move_distance, tolerance):
         )
 
         # Text 3: Multiline text shifted within tolerance between reference and candidate image
-        text3 = f"{random_text(8)}\n{random_text(8)}\n{random_text(8)}"
-        ref_image = add_text_to_image(ref_image, text3, (300, 50), font_scale=0.8)
-        cand_image = add_text_to_image(
-            cand_image, text3, (300, 50 + move_distance), font_scale=0.8
-        )
+        # cv2.putText does not break lines: draw each line on its own, so the
+        # block stays at x=300 instead of being moved onto Text 1
+        for line_index in range(3):
+            line = random_text(8)
+            y = 50 + 30 * line_index
+            ref_image = add_text_to_image(ref_image, line, (300, y), font_scale=0.8)
+            cand_image = add_text_to_image(
+                cand_image, line, (300, y + move_distance), font_scale=0.8
+            )
 
         # Save the images
         ref_image_path = temp_dir_path / "ref_image.png"
