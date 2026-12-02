@@ -16,4 +16,4 @@
 
 - [x] 3.1 `docs/web-visual-testing.md` and README: colour-only changes are caught regardless of budgets, the opt-out, the thin-line limit
 - [x] 3.2 Targeted unit tests (compare, pixel tolerance, movement, masks, result JSON), atest Compare and ResultJson, ruff, mypy (29 Compare Images unit-test files: 559 passed; atest Compare, ResultJson, PdfContent, MovementDetection, PrintJobs, ReferenceRun: 127 passed, 1 skipped as before)
-- [ ] 3.3 CI green on the pull request
+- [x] 3.3 CI green on the pull request
