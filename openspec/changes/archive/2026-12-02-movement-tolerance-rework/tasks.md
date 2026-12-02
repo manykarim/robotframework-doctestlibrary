@@ -21,4 +21,4 @@
 
 - [x] 4.1 `move_tolerance` keyword docs and README: what counts as movement, the 0.5 px rule, known limits, orb/sift deprecation
 - [x] 4.2 Spike fixture matrix (`evaluate.py`) against the implementation; movement unit tests; atest `MovementDetection.robot`, `Compare.robot`; ruff, mypy (matrix: 34 of 35 true moves pass, the textured-background limit fails; 36 of 36 real changes fail; median 10 ms)
-- [ ] 4.3 CI green on the pull request
+- [x] 4.3 CI green on the pull request
