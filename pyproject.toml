@@ -19,9 +19,10 @@ classifiers = [
     "Topic :: Software Development :: Testing",
 ]
 # Version-conditional pins translate poetry's multi-constraint tables.
-# Python floor is 3.11: 3.10 is past end of life and numpy/scipy/Pillow have
-# dropped it. The >=3.15 floors are the first releases with cp315 wheels
-# (scikit-image only has a release candidate; naming it opts into it).
+# Python floor is 3.11: 3.10 is past end of life and numpy/Pillow have
+# dropped it. The >=3.15 floors are the first releases with cp315 wheels.
+# SSIM is computed with OpenCV (DocTest/ssim.py), so neither scikit-image nor
+# scipy is a dependency.
 # Upper caps guard majors that break the library: PyMuPDF 2 requires
 # onnxruntime (no cp315 wheels), OpenCV 5 removed the TensorFlow importer the
 # EAST text detector needs and changes template-matching results.
@@ -33,10 +34,6 @@ dependencies = [
     "opencv-python-headless>=4.8,<5",
     "pytesseract>=0.3.10",
     "robotframework>=4",
-    "scikit-image; python_version < '3.12'",
-    "scikit-image>=0.22.0; python_version == '3.12'",
-    "scikit-image>=0.25.0; python_version >= '3.13' and python_version < '3.15'",
-    "scikit-image>=0.27.0rc1; python_version >= '3.15'",
     "pylibdmtx>=0.1.10",
     "deepdiff; python_version < '3.12'",
     "deepdiff>=6.0; python_version >= '3.12' and python_version < '3.15'",

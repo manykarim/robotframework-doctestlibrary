@@ -6,12 +6,12 @@ import logging
 import re
 from collections import OrderedDict
 from pathlib import Path
-from skimage import metrics
 from typing import List, Dict, Optional, Tuple, Union, Literal, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pytesseract import Output
 from DocTest.IgnoreAreaManager import IgnoreAreaManager
 from DocTest import image_io
+from DocTest.ssim import structural_similarity
 from DocTest.PdfStructureModels import (
     DocumentStructure,
     PageStructure,
@@ -59,11 +59,7 @@ _PDF_TEXT_UNSET = object()
 
 
 def _ssim_data_range(image: np.ndarray) -> float:
-    """The dtype range scikit-image 1.x uses by default for integer images.
-
-    Passed explicitly because skimage2's ``structural_similarity`` makes
-    ``data_range`` mandatory; the value keeps SSIM scores identical.
-    """
+    """SSIM data range of an integer image: the full range of its dtype (255 for uint8)."""
     info = np.iinfo(image.dtype)
     return float(info.max - info.min)
 
@@ -595,7 +591,7 @@ class Page:
         if window is None:
             score, diff = _pixel_similarity(gray_self, gray_other)
         else:
-            score, diff = metrics.structural_similarity(
+            score, diff = structural_similarity(
                 gray_self,
                 gray_other,
                 win_size=window,
@@ -672,7 +668,7 @@ class Page:
                     # the image itself is thinner than 3 px
                     block_score, _ = _pixel_similarity(block_ref_gray, block_cand_gray)
                 else:
-                    block_score = metrics.structural_similarity(
+                    block_score = structural_similarity(
                         block_ref_gray,
                         block_cand_gray,
                         win_size=window,
