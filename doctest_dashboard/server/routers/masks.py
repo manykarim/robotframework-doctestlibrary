@@ -9,7 +9,7 @@ from doctest_dashboard.masks import (
     load_mask_file,
     normalize_masks,
     save_mask_file,
-    validate_pattern_masks,
+    validate_masks,
 )
 from doctest_dashboard.server.schemas import MaskSaveRequest
 from doctest_dashboard.server.state import AppState, get_state, require_token
@@ -38,8 +38,8 @@ def put_masks(request: MaskSaveRequest, state: AppState = Depends(get_state)):
         raise HTTPException(status_code=403, detail="Mask file outside configured roots")
     try:
         masks = normalize_masks(request.masks)
-        validate_pattern_masks(masks)
-    except MaskError as error:
+        validate_masks(masks)
+    except (MaskError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error))
     file_hash = save_mask_file(path, masks)
     state.db.execute(

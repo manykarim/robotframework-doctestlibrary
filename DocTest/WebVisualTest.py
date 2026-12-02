@@ -430,6 +430,8 @@ class WebVisualTest(VisualTest):
             compare_kwargs.pop("accept_rendering_only", self.accept_rendering_only)
         )
         policy = self._resolve_missing_baseline_policy(compare_kwargs.pop("on_missing_baseline", None))
+        # reported once here, not on every retry, and also when the baseline is missing
+        self._drop_unknown_arguments(compare_kwargs, keyword_name)
         dom_path = baseline.with_suffix(".dom.json")
         dom_current: Optional[str] = None
         dom_verdict: Optional[dict] = None

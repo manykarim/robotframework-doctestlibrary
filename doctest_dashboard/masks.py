@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, List
 
 from DocTest.IgnoreAreaManager import IgnoreAreaManager
+from DocTest.MaskValidation import validate_ignore_areas
 
 # Canonical key order for exported mask entries (extras keep insertion order)
 KEY_ORDER = [
@@ -32,34 +33,34 @@ class MaskError(Exception):
 PATTERN_TYPES = {"pattern", "line_pattern", "word_pattern"}
 
 
-def validate_pattern_masks(masks: List[dict]) -> None:
-    """Reject pattern masks whose regex does not compile.
+def validate_masks(masks: Any) -> None:
+    """Reject masks the library would reject, with the library's message.
 
     Called on every input path that feeds masks into the comparison engine
-    (preview, recompare, save) — the library itself compiles patterns lazily
-    per text token and would raise deep inside a worker process otherwise.
-    Intentionally NOT applied when loading existing files, so a file with a
-    broken pattern can still be opened and repaired in the editor.
+    (preview, recompare, save), so a problem is answered as a client error
+    instead of failing inside a worker process. Intentionally NOT applied
+    when loading existing files, so a broken file can still be opened and
+    repaired in the editor.
     """
-    import re as re_module
+    validate_ignore_areas(normalize_masks(masks))
 
-    for entry in masks:
-        if not isinstance(entry, dict) or entry.get("type") not in PATTERN_TYPES:
-            continue
-        pattern = entry.get("pattern")
-        if not pattern:
-            raise MaskError("Pattern mask has an empty 'pattern'")
-        try:
-            re_module.compile(pattern)
-        except re_module.error as error:
-            raise MaskError(f"Invalid regular expression {pattern!r}: {error}")
+
+# kept for callers of the earlier, pattern-only check
+validate_pattern_masks = validate_masks
 
 
 def normalize_masks(raw: Any) -> List[dict]:
     """Normalize any library-accepted mask input into a list of dicts."""
     if raw is None:
         return []
-    masks = IgnoreAreaManager(mask=raw).read_ignore_areas()
+    if isinstance(raw, str) and raw.strip().lower().endswith(".json"):
+        # the library would read that file; the dashboard only reads mask
+        # files through the root-checked file endpoints
+        raise MaskError("Send the masks themselves, not a mask file path")
+    try:
+        masks = IgnoreAreaManager(mask=raw).read_ignore_areas()
+    except (ValueError, FileNotFoundError) as error:
+        raise MaskError(str(error)) from error
     if not isinstance(masks, list):
         raise MaskError("Mask input did not normalize to a list")
     for entry in masks:
@@ -74,7 +75,10 @@ def load_mask_file(path: Path) -> List[dict]:
     path = Path(path)  # NOSONAR: paths are confined to configured roots (config.is_within_roots, symlink-safe resolve) and covered by traversal tests
     if not path.is_file():
         raise FileNotFoundError(f"Mask file not found: {path}")
-    masks = IgnoreAreaManager(ignore_area_file=str(path)).read_ignore_areas()
+    try:
+        masks = IgnoreAreaManager(ignore_area_file=str(path)).read_ignore_areas()
+    except ValueError as error:  # not valid JSON
+        raise MaskError(str(error)) from error
     return masks if isinstance(masks, list) else [masks]
 
 

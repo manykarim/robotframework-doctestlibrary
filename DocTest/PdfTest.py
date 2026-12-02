@@ -16,6 +16,7 @@ from DocTest.DocumentRepresentation import (
     require_pages,
 )
 from DocTest.Downloader import is_url, download_file_from_url
+from DocTest.MaskValidation import suggestion, unknown_arguments_message
 from DocTest.ReferencePromotion import candidate_page_count, promote_candidate_to_reference
 from DocTest.ResultWriter import RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled, switch_is_on
 from DocTest.PdfStructureComparator import (
@@ -86,6 +87,32 @@ def _as_int_or_none(value):
         return None
 
 ROBOT_AUTO_KEYWORDS = False
+
+COMPARE_FACETS = ("all", "fonts", "images", "metadata", "signatures", "structure", "text")
+_LLM_OPTIONS = (
+    "llm", "llm_enabled", "use_llm", "llm_override", "llm_prompt", "llm_pdf_prompt",
+    "llm_provider", "llm_models", "llm_vision_models", "llm_api_key", "llm_base_url",
+    "llm_temperature", "llm_max_output_tokens", "llm_request_timeout", "llm_output_retries",
+    "azure_openai_endpoint", "azure_openai_deployment", "azure_openai_api_version",
+    "azure_openai_api_key",
+)
+# Options each keyword reads from **kwargs; anything else is reported (#180).
+COMPARE_PDF_DOCUMENTS_OPTIONS = frozenset(_LLM_OPTIONS + (
+    "name", "mask", "text_mask_patterns", "ignore_ligatures", "check_pdf_text",
+    "character_replacements", "compare", "structure_position_tolerance",
+    "structure_size_tolerance", "structure_relative_tolerance", "structure_case_sensitive",
+    "structure_strip_font_subset", "structure_collapse_whitespace", "structure_strip_line_edges",
+    "structure_drop_empty_lines", "structure_whitespace_replacement", "structure_round_precision",
+    "dpi", "structure_dpi", "ignore_page_boundaries", "check_geometry", "check_block_count",
+))
+COMPARE_PDF_STRUCTURE_OPTIONS = frozenset((
+    "position_tolerance", "size_tolerance", "relative_tolerance", "case_sensitive",
+    "strip_font_subset", "collapse_whitespace", "strip_line_edges", "drop_empty_lines",
+    "whitespace_replacement", "round_precision", "dpi", "mask", "text_mask_patterns",
+    "ignore_ligatures", "character_replacements", "ignore_page_boundaries", "check_geometry",
+    "check_block_count",
+))
+
 
 class PdfTest(object):
     """Robot Framework library for PDF content and structure comparison.
@@ -286,6 +313,14 @@ class PdfTest(object):
         if not compare_tokens:
             compare_tokens = ['all']
         compare_set = set(compare_tokens)
+        unknown_facets = sorted(compare_set - set(COMPARE_FACETS))
+        if unknown_facets:
+            # an unknown facet would compare nothing and pass (#180)
+            raise ValueError(
+                f"Unknown compare facet(s) {', '.join(repr(f) for f in unknown_facets)}"
+                + suggestion(unknown_facets[0], COMPARE_FACETS)
+                + f"; valid facets: {', '.join(COMPARE_FACETS)}"
+            )
         llm_general_notes.append(f"Compare facets: {sorted(compare_set)}")
         compare_all = 'all' in compare_set
 
@@ -310,6 +345,10 @@ class PdfTest(object):
         ignore_page_boundaries = _as_bool(kwargs.pop('ignore_page_boundaries', False), False)
         check_geometry = _as_bool(kwargs.pop('check_geometry', True), True)
         check_block_count = _as_bool(kwargs.pop('check_block_count', True), True)
+        if kwargs:
+            robot_logger.warn(
+                unknown_arguments_message("Compare Pdf Documents", kwargs, COMPARE_PDF_DOCUMENTS_OPTIONS)
+            )
 
         # When ignoring page boundaries, disable geometry and block count checks
         if ignore_page_boundaries:
@@ -746,6 +785,11 @@ class PdfTest(object):
         ignore_page_boundaries = _as_bool(kwargs.get('ignore_page_boundaries', False), False)
         check_geometry = _as_bool(kwargs.get('check_geometry', True), True)
         check_block_count = _as_bool(kwargs.get('check_block_count', True), True)
+        unknown = set(kwargs) - COMPARE_PDF_STRUCTURE_OPTIONS
+        if unknown:
+            robot_logger.warn(
+                unknown_arguments_message("Compare Pdf Structure", unknown, COMPARE_PDF_STRUCTURE_OPTIONS)
+            )
 
         # When ignoring page boundaries, disable geometry and block count checks
         if ignore_page_boundaries:

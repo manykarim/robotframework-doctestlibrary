@@ -372,6 +372,19 @@ Text pattern matching levels: `word_pattern` matches single words; `line_pattern
 ]
 ```
 
+##### Page scope, sources and validation
+
+- `page` limits every mask type to that page: a number (`1`) or numeric string (`"1"`). Without `page`, or with `"page": "all"`, the mask applies to every page.
+- `placeholder_file` and `mask` can be combined; both sets of masks apply. `mask` also accepts the path of a `.json` mask file.
+- Masks are checked before comparing. A misspelled or incomplete mask fails the keyword with a message naming the mask and the problem, for example:
+
+  ```
+  Invalid mask #1 {"type": "area", "location": "botom"}: location must be one of bottom, left, right, top (did you mean 'bottom'?)
+  ```
+
+  The same applies to a missing or invalid mask file and to an invalid `top:10` shorthand entry. `"type": "coordinate"` is accepted as `coordinates`.
+- An unknown keyword argument (for example `treshold=0.1`) is reported as a warning naming the closest known argument, and `Compare Pdf Documents` rejects an unknown `compare=` facet.
+
 ##### Creating and editing masks visually
 
 The companion **doctest-dashboard** ships a visual mask editor with live preview of coordinate, area, and pattern masks — including one-click mask creation from detected diff regions and instant re-comparison of past runs with the adjusted masks. It reads and writes the exact JSON schema shown above. See [docs/dashboard.md](./docs/dashboard.md) for the full guide.

@@ -1,5 +1,6 @@
 """Embedded-engine tests: mask preview, recompare, caching, degradation."""
 
+import json
 import shutil
 
 from helpers import REF_IMAGE, REPO_ROOT, UTESTDATA, run_robot_suite
@@ -58,7 +59,7 @@ def test_mask_preview_invalid_regex_422(client, config):
             "masks": {"page": "all", "type": "pattern", "pattern": pattern},
         })
         assert response.status_code == 422, (pattern, response.text)
-        assert "Invalid regular expression" in response.json()["detail"]
+        assert "invalid regular expression" in response.json()["detail"].lower()
 
 
 def test_mask_preview_empty_pattern_422(client, config):
@@ -188,3 +189,47 @@ def _make_run(tmp_path):
     from test_review import _make_image_run
 
     return _make_image_run(tmp_path)
+
+
+INVALID_MASKS = [
+    {"page": "all", "type": "area", "location": "botom", "percent": 10},
+    {"page": "all", "type": "coordinates", "x": 0, "y": 0, "width": 10, "height": 10, "unit": "inch"},
+    {"type": "areaa"},
+]
+
+
+def test_invalid_masks_are_client_errors(client, config, tmp_path):
+    """The library's validation (#179) answers every engine input path with 422."""
+    config.add_root(UTESTDATA)
+    config.add_root(tmp_path)
+    output_xml, reference, candidate, artifacts = _make_run(tmp_path)
+    run_id = _ingest(client, config, output_xml, artifacts)
+    comparison_id = _failing_comparison(client, run_id)
+    for mask in INVALID_MASKS:
+        preview = client.post("/api/mask-preview", json={"file": str(BEACH_IMAGE), "page": 1, "masks": [mask]})
+        assert preview.status_code == 422, preview.text
+        assert "Invalid mask #1" in preview.json()["detail"]
+        recompare = client.post("/api/recompare", json={"comparison_id": comparison_id, "masks": [mask]})
+        assert recompare.status_code == 422, recompare.text
+        batch = client.post("/api/recompare-batch", json={"comparison_ids": [comparison_id], "masks": [mask]})
+        assert batch.status_code == 422, batch.text
+        save = client.put("/api/masks", json={"file": str(tmp_path / "bad.json"), "masks": [mask]})
+        assert save.status_code == 422, save.text
+    assert not (tmp_path / "bad.json").exists()
+    shorthand = client.post("/api/mask-preview", json={"file": str(BEACH_IMAGE), "page": 1, "masks": "top:10;botom:5"})
+    assert shorthand.status_code == 422
+    path_mask = client.post("/api/mask-preview", json={"file": str(BEACH_IMAGE), "page": 1, "masks": "masks.json"})
+    assert path_mask.status_code == 422
+
+
+def test_broken_mask_file_still_loads_for_repair(client, config, tmp_path):
+    """Loading stays lenient: an invalid mask can be opened and fixed in the editor."""
+    config.add_root(tmp_path)
+    target = tmp_path / "masks.json"
+    target.write_text(json.dumps([{"page": "all", "type": "area", "location": "botom", "percent": 10}]))
+    response = client.get("/api/masks", params={"file": str(target)})
+    assert response.status_code == 200
+    assert response.json()["masks"][0]["location"] == "botom"
+    target.write_text("not json")
+    response = client.get("/api/masks", params={"file": str(target)})
+    assert response.status_code == 422
