@@ -22,6 +22,7 @@ from DocTest.DocumentRepresentation import (
 from DocTest.Downloader import download_file_from_url, is_url
 from DocTest.PrintJobContent import warn_on_renderer_mismatch
 from DocTest.MaskValidation import unknown_arguments_message
+from DocTest.ColourCheck import chroma_difference, colour_only_mask, review_image
 from DocTest.MovementCheck import changed_in_place, check_movement
 from DocTest.ReferencePromotion import candidate_page_count, promote_candidate_to_reference
 from DocTest.ResultWriter import (RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled,
@@ -169,6 +170,7 @@ class VisualTest:
         verbose_movement_logging: bool = False,
         character_replacements: Optional[Dict[str, str]] = None,
         result_json: Optional[bool] = None,
+        check_color: bool = True,
         **kwargs,
     ):
         """
@@ -197,6 +199,7 @@ class VisualTest:
         | ``verbose_movement_logging`` | When ``True``, emit detailed warnings from movement detection helpers (template, ORB, SIFT). Disabled by default to reduce noise. |
         | ``character_replacements`` | Dict mapping characters to replacements, applied to text extraction results. Example: ``{'\u00A0': ' '}`` to normalize non-breaking spaces. |
         | ``result_json`` | When ``True``, every comparison writes a machine-readable JSON sidecar to ``{OUTPUT_DIR}/doctest_results/`` and logs a ``DOCTEST_RESULT:`` message. When omitted, the Robot variable ``${DOCTEST_RESULT_JSON}`` decides when each comparison runs (off unless it is set to a true value). |
+        | ``check_color`` | Default for `Compare Images` ``check_color``: when ``True`` (default), colour changes that keep the brightness fail a comparison. |
         | ``**kwargs`` | Everything else. |
 
 
@@ -241,6 +244,7 @@ class VisualTest:
         self.character_replacements = self._parse_character_replacements(character_replacements)
         # None: follow ${DOCTEST_RESULT_JSON} at comparison time
         self.result_json = None if result_json is None else switch_is_on(result_json)
+        self.check_color = _as_bool(check_color, True)
 
         output_dir, reference_run, pabot_index = self._read_robot_variables()
         self.output_directory = output_dir
@@ -322,6 +326,8 @@ class VisualTest:
         get_pdf_content: bool = False,
         block_based_ssim: bool = False,
         block_size: int = 32,
+        check_color: Optional[bool] = None,
+        color_threshold: Optional[float] = None,
         **kwargs,
     ):
         """Compares the documents/images ``reference_image`` and ``test_image``.
@@ -350,6 +356,8 @@ class VisualTest:
         | ``max_diff_pixels`` | Pass even if structural comparison fails, as long as at most this many pixels differ (see ``pixel_intensity_threshold``). Tolerates cross-OS anti-aliasing noise without raising ``threshold``. A changed character can stay within the budget, and pixels changing by at most ``pixel_intensity_threshold`` (default 20) never count, so use masks and a strict comparison for values. |
         | ``max_diff_ratio`` | Like ``max_diff_pixels`` but as a fraction of all pixels (e.g. ``0.001`` = 0.1%). When both are given, both must hold. |
         | ``pixel_intensity_threshold`` | Minimum grayscale difference (0-255) for a pixel to count towards the budget. Default ``20``. |
+        | ``check_color`` | Fail when colours change at the same brightness, which the grayscale comparison cannot see (red replaced by a green of equal grey value). Checked after every tolerance: pixel budgets, ``ignore_antialiasing`` and ``move_tolerance`` cannot accept such a change. Defaults to the library setting (``True``). Skipped with watermark handling and when ``check_text_content`` accepted the page. Thin (1-2 px) coloured lines are not detected. |
+        | ``color_threshold`` | Share of a page (0 to 1) whose colour may change at the same brightness before the page fails. Defaults to ``threshold``, so the default comparison is strict and a suite that accepts differences with ``threshold`` accepts colour changes of the same share. |
         | ``ignore_antialiasing`` | Exclude differing pixels that lie on a rendering edge in both images (cross-browser/cross-OS anti-aliasing noise) from failure decisions and pixel budgets. Without an explicit budget, all remaining pixels must be anti-aliasing. A changed character's pixels are glyph edges in both images, so such a change can pass: it cannot be told apart from font-rendering noise. |
         | ``block_size`` | Size of the blocks for block-based comparison. Default is 32. Only relevant for ``block_based_ssim`` |
         | ``llm`` / ``llm_enabled`` | When ``${True}``, summarise differences and forward them to the configured LLM. Default ``${False}``. |
@@ -446,6 +454,14 @@ class VisualTest:
         # whatever is left goes to DocumentRepresentation, which reads only
         # these; anything else is a typo that would silently change the test
         self._drop_unknown_arguments(kwargs)
+        check_color_flag = self.check_color if check_color is None else _as_bool(check_color, True)
+        # follows threshold: a suite that accepts differences accepts colour ones alike
+        color_threshold = float(
+            color_threshold if color_threshold is not None
+            else (threshold if threshold is not None else self.threshold)
+        )
+        if not 0.0 <= color_threshold <= 1.0:
+            raise ValueError(f"color_threshold must be between 0 and 1, got {color_threshold}")
 
         # Reference promotion only targets local reference paths, never URLs
         reference_target = None if is_url(reference_image) else reference_image
@@ -576,6 +592,9 @@ class VisualTest:
             # Compare visual content through the Page class
             for ref_page, cand_page in reference_doc.iter_page_pairs(candidate_doc):
                 page_notes: List[str] = []
+                text_rescued = False
+                movement_regions: List[Dict[str, int]] = []
+                colour_message: Optional[str] = None
                 diff_rectangles_cache: Optional[List[Dict[str, int]]] = None
                 combined_image_with_differences = None
                 page_images: Dict[str, str] = {}
@@ -901,6 +920,7 @@ class VisualTest:
                             LOG.warning(f"Failed to combine watermark masks: {str(e)}")
 
                 if check_text_content and not similar:
+                    text_rescued = True
                     similar = True
                     diff_rectangles = (
                         diff_rectangles_cache
@@ -1004,6 +1024,28 @@ class VisualTest:
                             output_buffer=movement_output_buffer,
                             absolute_diff=absolute_diff,
                         )
+                    if similar:
+                        movement_regions = self._grown_regions(
+                            diff_rectangles or self._small_difference_regions(absolute_diff),
+                            int(move_tolerance),
+                        )
+
+                if (
+                    similar
+                    and check_color_flag
+                    and not text_rescued
+                    and not watermark_file
+                    and not ignore_watermarks
+                    and absolute_diff is not None
+                    and ref_page.image.shape == cand_page.image.shape
+                ):
+                    colour_failure = self._colour_failure(
+                        ref_page.image, cand_page.image, color_threshold, movement_regions
+                    )
+                    if colour_failure is not None:
+                        similar = False
+                        colour_message, diff_rectangles_cache, thresh, absolute_diff = colour_failure
+                        page_notes.append(colour_message)
 
                 if not similar:
                     # Save original images to the screenshot directory and add them to the Robot Framework log
@@ -1073,7 +1115,8 @@ class VisualTest:
                         {
                             "ref_page": ref_page,
                             "cand_page": cand_page,
-                            "message": f"Visual differences detected. Difference score (1 - SSIM): {score:.20f}",
+                            "message": colour_message
+                            or f"Visual differences detected. Difference score (1 - SSIM): {score:.20f}",
                             "rectangles": diff_rectangles_cache,
                             "score": score,
                             "threshold": threshold,
@@ -1248,6 +1291,8 @@ class VisualTest:
                         "blur": blur,
                         "block_based_ssim": block_based_ssim,
                         "resize_candidate": resize_candidate,
+                        "check_color": check_color_flag,
+                        "color_threshold": color_threshold,
                     },
                     masks={
                         "placeholder_file": placeholder_file,
@@ -1731,6 +1776,33 @@ class VisualTest:
             f"All {len(verdicts)} moved area(s) are within the {tolerance} pixel tolerance."
         )
         return True
+
+    @staticmethod
+    def _grown_regions(rects, margin: int) -> List[Dict[str, int]]:
+        return [
+            {"x": rect["x"] - margin, "y": rect["y"] - margin,
+             "width": rect["width"] + 2 * margin, "height": rect["height"] + 2 * margin}
+            for rect in rects or []
+        ]
+
+    def _colour_failure(self, reference, candidate, color_threshold, excluded_regions):
+        """Message, regions, highlight mask and review image of a colour-only change, or None (#177)."""
+        chroma = chroma_difference(reference, candidate)
+        colour_only = colour_only_mask(reference, candidate, chroma)
+        for rect in excluded_regions:  # areas explained as movement
+            colour_only[max(0, rect["y"]):max(0, rect["y"] + rect["height"]),
+                        max(0, rect["x"]):max(0, rect["x"] + rect["width"])] = False
+        count = int(colour_only.sum())
+        share = count / colour_only.size
+        if count == 0 or share <= color_threshold:
+            return None
+        review = review_image(chroma, colour_only)
+        regions = self._small_difference_regions(review)
+        message = (
+            f"Colour differences detected: {count} px ({share:.2%}) changed colour at the same "
+            f"brightness (color_threshold={color_threshold})."
+        )
+        return message, regions, colour_only.astype(np.uint8) * 255, review
 
     def _movement_regions(self, diff_rectangles, absolute_diff, log) -> list:
         """The regions a movement check has to explain; empty means the page fails.

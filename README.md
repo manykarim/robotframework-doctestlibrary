@@ -420,6 +420,19 @@ Accept differences if text content is the same from PDF Data
     Compare Images    Reference.pdf    Candidate.pdf    check_text_content=${true}    get_pdf_content=${true}
 ```
 
+#### Colour changes
+
+The comparison is done in grayscale, so a colour change of equal brightness (red replaced by a green of the same grey value) would pass it. A colour check runs after it and fails such pages, also when a pixel budget, `ignore_antialiasing` or `move_tolerance` accepted the grayscale differences. It is immune to JPEG and rendering noise; 1–2 px thin coloured lines are below its resolution. It is skipped with watermark handling and when `check_text_content` accepted the page. The allowed share of colour-changed pixels, `color_threshold`, defaults to `threshold`: strict by default, and as tolerant as the comparison when `threshold` is raised.
+
+```RobotFramework
+*** Test Cases ***
+Allow a small share of colour changes
+    Compare Images    Reference.png    Candidate.png    color_threshold=0.01
+
+Turn the colour check off
+    Compare Images    Reference.png    Candidate.png    check_color=${False}
+```
+
 #### What counts as movement
 
 With `move_tolerance=N`, a page that differs passes only when every changed region is content that moved by at most N pixels (compared to the nearest whole pixel, so `(4, 4)` = 5.66 px fails with `N=5`):

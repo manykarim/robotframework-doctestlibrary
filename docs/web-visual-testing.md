@@ -95,6 +95,15 @@ cannot tell that noise from a changed character: a price changing from
 `19.99` to `19.98` can pass with them. Use them for cross-browser smoke checks,
 not for pages whose values matter.
 
+Colour changes that keep the brightness (a red button turning a green of the
+same grey value) are invisible to the grayscale comparison and to the pixel
+budgets. A separate colour check catches them after every tolerance, so
+`ignore_antialiasing`, `max_diff_pixels` and `move_tolerance` cannot accept
+them. It ignores JPEG and rendering noise (blurred Lab chroma); 1–2 px thin
+coloured lines are below its resolution. Turn it off with `check_color=False`
+(per keyword or at library import), or allow a share of the page with
+`color_threshold=0.01` (it defaults to `threshold`).
+
 - **Capture retry**: when a comparison fails, the page/element is recaptured and
   recompared until `retry_timeout` (default `3s`) expires — late-settling pages
   pass, real regressions still fail with the final diff. Tune with

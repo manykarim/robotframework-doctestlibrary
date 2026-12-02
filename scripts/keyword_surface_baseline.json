@@ -592,6 +592,18 @@
         "required": false
       },
       {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "check_color",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "color_threshold",
+        "required": false
+      },
+      {
         "default": null,
         "kind": "VAR_NAMED",
         "name": "kwargs",
@@ -1069,6 +1081,18 @@
         "default": "32",
         "kind": "POSITIONAL_OR_NAMED",
         "name": "block_size",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "check_color",
+        "required": false
+      },
+      {
+        "default": "None",
+        "kind": "POSITIONAL_OR_NAMED",
+        "name": "color_threshold",
         "required": false
       },
       {
