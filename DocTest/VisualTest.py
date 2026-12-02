@@ -22,6 +22,7 @@ from DocTest.DocumentRepresentation import (
 from DocTest.Downloader import download_file_from_url, is_url
 from DocTest.PrintJobContent import warn_on_renderer_mismatch
 from DocTest.MaskValidation import unknown_arguments_message
+from DocTest.MovementCheck import changed_in_place, check_movement
 from DocTest.ReferencePromotion import candidate_page_count, promote_candidate_to_reference
 from DocTest.ResultWriter import (RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled,
                                   switch_is_on)
@@ -219,6 +220,9 @@ class VisualTest:
                 f"Supported values are: {', '.join(sorted(self.MOVEMENT_DETECTION_METHODS))}."
             )
         self.movement_detection = movement_method
+        # only a keyword argument or Set Movement Detection overrides the text
+        # path for PDFs; an import setting keeps the earlier behaviour
+        self._movement_detection_explicit = False
         self.template_detection = (
             self._normalize_template_detection(template_detection)
             if template_detection
@@ -330,7 +334,7 @@ class VisualTest:
         | ``placeholder_file`` | Path to a ``.json`` which defines areas that shall be ignored for comparison. Those parts will be replaced with solid placeholders  |
         | ``mask`` | Same purpose as ``placeholder_file`` but instead of a file path, this is either ``json`` , a ``dict`` , a ``list``, a ``string`` (``top:10;bottom:10``) or the path of a ``.json`` mask file. Combined with ``placeholder_file``, both apply. A mask with ``page`` applies to that page only, for every mask type. Invalid masks fail the keyword with a message naming the mask and the problem. |
         | ``check_text_content`` | In case of visual differences: Is it acceptable, if only the text content in the different areas is equal |
-        | ``move_tolerance`` | In case of visual differences: Is is acceptable, if only parts in the different areas are moved by ``move_tolerance`` pixels  |
+        | ``move_tolerance`` | In case of visual differences: accept them when every changed region is content moved by at most ``move_tolerance`` pixels (to the nearest whole pixel). The content at the found offset must reproduce the changed pixels, so changed text, added or removed marks, recolouring and thicker lines still fail. Objects moving over a textured background or over static content are not recognised as moved. |
         | ``movement_detection`` | Override movement detection method for this comparison. Options: ``template``, ``orb``, ``sift``, ``text``. Defaults to the library-level setting. |
         | ``contains_barcodes`` | Shall the image be scanned for barcodes and shall their content be checked (currently only data matrices are supported) |
         | ``get_pdf_content`` | Only relevant in case of using ``move_tolerance`` and ``check_text_content``: Shall the PDF Content like Texts and Boxes be used for calculations |
@@ -968,7 +972,8 @@ class VisualTest:
                     auto_use_pdf_content = get_pdf_content
                     auto_detection_method = detection_method
 
-                    if has_pdf_text and detection_method != "text":
+                    method_chosen = movement_detection is not None or self._movement_detection_explicit
+                    if has_pdf_text and detection_method != "text" and not method_chosen:
                         auto_detection_method = "text"
                         auto_use_pdf_content = True
 
@@ -987,6 +992,7 @@ class VisualTest:
                             use_pdf_content=auto_use_pdf_content,
                             force_ocr=force_ocr,
                             output_buffer=movement_output_buffer,
+                            absolute_diff=absolute_diff,
                         )
                     else:
                         similar = self._check_movement_with_images(
@@ -996,6 +1002,7 @@ class VisualTest:
                             move_tolerance=move_tolerance,
                             detection_method=auto_detection_method,
                             output_buffer=movement_output_buffer,
+                            absolute_diff=absolute_diff,
                         )
 
                 if not similar:
@@ -1414,11 +1421,8 @@ class VisualTest:
         use_pdf_content: bool,
         force_ocr: bool,
         output_buffer: list = None,
+        absolute_diff=None,
     ) -> bool:
-        if not diff_rectangles:
-            robot_logger.info("No difference areas detected for movement tolerance check.")
-            return True
-
         def _log_screenshot(image, suffix, original_size=False):
             if output_buffer is not None:
                 output_buffer.append(("screenshot", image, suffix, original_size))
@@ -1431,6 +1435,10 @@ class VisualTest:
             else:
                 robot_logger.info(msg)
 
+        diff_rectangles = self._movement_regions(diff_rectangles, absolute_diff, _log_message)
+        if not diff_rectangles:
+            return False
+        _log_message(f"Text-based movement check of {len(diff_rectangles)} region(s), tolerance {move_tolerance} px.")
         failed_areas = []
         prefer_pdf = use_pdf_content or (
             bool(ref_page.pdf_text_words) and bool(cand_page.pdf_text_words)
@@ -1508,6 +1516,12 @@ class VisualTest:
                 self.blend_two_images(diff_area_reference, diff_area_candidate),
                 "_diff_area_blended",
             )
+            if distance < 0.5 and changed_in_place(ref_page.image, cand_page.image, rect):
+                # the words did not move, so the changed pixels are a real
+                # change: recoloured text, a mark or a line (#181)
+                failed_areas.append((rect, "content changed in place"))
+                _log_message(f"Area {rect}: the text did not move but its pixels changed.")
+                continue
 
             if distance > move_tolerance + epsilon:
                 failed_areas.append((rect, round(distance, 3)))
@@ -1644,13 +1658,10 @@ class VisualTest:
 
             ref_bbox = ref_word["bbox"]
             cand_bbox = cand_word["bbox"]
-            deltas = [
-                abs(ref_bbox[0] - cand_bbox[0]),
-                abs(ref_bbox[1] - cand_bbox[1]),
-                abs(ref_bbox[2] - cand_bbox[2]),
-                abs(ref_bbox[3] - cand_bbox[3]),
-            ]
-            max_distance = max(max_distance, max(deltas))
+            dx = max(abs(ref_bbox[0] - cand_bbox[0]), abs(ref_bbox[2] - cand_bbox[2]))
+            dy = max(abs(ref_bbox[1] - cand_bbox[1]), abs(ref_bbox[3] - cand_bbox[3]))
+            # Euclidean, like the image check: (4, 4) is 5.66 px, not 4
+            max_distance = max(max_distance, float(np.hypot(dx, dy)))
 
         return {"status": "ok", "distance": max_distance}
 
@@ -1671,10 +1682,9 @@ class VisualTest:
         move_tolerance: int,
         detection_method: str,
         output_buffer: list = None,
+        absolute_diff=None,
     ) -> bool:
-        if not diff_rectangles:
-            robot_logger.info("No difference areas detected for movement tolerance check.")
-            return True
+        """True when every changed region is content moved within the tolerance (#181, #182)."""
 
         def _log_screenshot(image, suffix, original_size=False):
             if output_buffer is not None:
@@ -1688,90 +1698,64 @@ class VisualTest:
             else:
                 robot_logger.info(msg)
 
-        failed_areas = []
-        fallback_detections = 0
-        epsilon = 0.75
-
-        for rect in diff_rectangles:
-            expanded_rect = self._expand_rect_for_detection(rect, move_tolerance, ref_page)
-            reference_area = ref_page.get_area(expanded_rect)
-            candidate_area = cand_page.get_area(expanded_rect)
-
-            try:
-                result = self.find_partial_image_position(
-                    reference_area,
-                    candidate_area,
-                    threshold=self.partial_image_threshold,
-                    detection=detection_method,
-                )
-
-                if result:
-                    distance = float(result.get("distance", 0.0))
-                    if "pt1" in result and "pt2" in result:
-                        pt1 = np.array(result["pt1"])
-                        pt2 = np.array(result["pt2"])
-                        distance = float(np.linalg.norm(pt1 - pt2))
-
-                    is_likely_fallback = (
-                        "method" in result
-                        and "fallback" in result["method"]
-                        and distance <= 5
-                    )
-
-                    if is_likely_fallback:
-                        fallback_detections += 1
-                        _log_message(
-                            f"Area {rect}: Detected likely content removal (fallback distance: {distance:.2f}px, method: {result.get('method', 'unknown')})"
-                        )
-
-                    if distance > move_tolerance + epsilon:
-                        failed_areas.append((rect, round(distance, 3)))
-                        _log_message(
-                            f"Area {rect} is moved {distance:.2f} pixels which is more than the tolerated {move_tolerance} pixels."
-                        )
-                        _log_screenshot(
-                            self.blend_two_images(reference_area, candidate_area),
-                            suffix="_moved_area",
-                            original_size=False,
-                        )
-                    else:
-                        _log_message(f"Area {rect} is moved {distance:.2f} pixels.")
-                else:
-                    failed_areas.append((rect, "detection_failed"))
-                    _log_message(
-                        f"Area {rect} movement detection failed - assuming movement exceeds tolerance."
-                    )
-                    _log_screenshot(
-                        self.blend_two_images(reference_area, candidate_area),
-                        suffix="_moved_area",
-                        original_size=False,
-                    )
-            except Exception as exc:  # defensive: cv2/numpy operations on image areas may raise varied errors
-                _log_message(f"Could not compare areas: {exc}")
-                failed_areas.append((rect, f"error: {str(exc)}"))
-                _log_screenshot(
-                    self.blend_two_images(reference_area, candidate_area),
-                    suffix="_moved_area",
-                    original_size=False,
-                )
-
-        if failed_areas:
-            _log_message(
-                f"Movement tolerance check failed for {len(failed_areas)} area(s) out of {len(diff_rectangles)} total areas."
-            )
-            for rect, reason in failed_areas:
-                _log_message(f"  - Area {rect}: {reason}")
+        self._warn_deprecated_movement_method(detection_method)
+        tolerance = int(move_tolerance)
+        rects = self._movement_regions(diff_rectangles, absolute_diff, _log_message)
+        if not rects:
+            return False
+        if ref_page.image.shape != cand_page.image.shape:
+            _log_message("Image dimensions differ; no movement check is possible.")
             return False
 
-        if fallback_detections:
-            _log_message(
-                f"{fallback_detections} out of {len(diff_rectangles)} area(s) required fallback movement detection."
+        verdicts = check_movement(ref_page.image, cand_page.image, rects, tolerance)
+        _log_message(f"Image-based movement check of {len(verdicts)} region(s), tolerance {tolerance} px.")
+        failed = []
+        for verdict in verdicts:
+            if verdict.moved:
+                _log_message(f"Area {verdict.rect} is moved {verdict.distance:.2f} pixels ({verdict.reason}).")
+                continue
+            failed.append(verdict)
+            _log_message(f"Area {verdict.rect} is not accepted as movement: {verdict.reason}")
+            _log_screenshot(
+                self.blend_two_images(ref_page.get_area(verdict.rect), cand_page.get_area(verdict.rect)),
+                suffix="_moved_area",
+                original_size=False,
             )
 
+        if failed:
+            _log_message(
+                f"Movement tolerance check failed for {len(failed)} area(s) out of {len(verdicts)} total areas."
+            )
+            return False
         _log_message(
-            f"All {len(diff_rectangles)} moved area(s) are within the {move_tolerance} pixel tolerance."
+            f"All {len(verdicts)} moved area(s) are within the {tolerance} pixel tolerance."
         )
         return True
+
+    def _movement_regions(self, diff_rectangles, absolute_diff, log) -> list:
+        """The regions a movement check has to explain; empty means the page fails.
+
+        Region detection drops small contours; a failing page without
+        rectangles is checked on its small-difference regions instead of
+        passing (#181).
+        """
+        rects = list(diff_rectangles or [])
+        if rects:
+            return rects
+        rects = self._small_difference_regions(absolute_diff) if absolute_diff is not None else []
+        if rects:
+            log(f"{len(rects)} small difference region(s) checked for movement.")
+        else:
+            log("No difference region could be checked for movement; the page fails.")
+        return rects
+
+    def _warn_deprecated_movement_method(self, detection_method: str):
+        if detection_method in ("orb", "sift") and not getattr(self, "_movement_deprecation_warned", False):
+            self._movement_deprecation_warned = True
+            robot_logger.warn(
+                f"movement_detection={detection_method} is deprecated for movement checks; "
+                "the template method is used."
+            )
 
     def _expand_rect_for_detection(self, rect, move_tolerance, page):
         pad = max(5, int(move_tolerance) + 2)
@@ -1830,7 +1814,7 @@ class VisualTest:
 
         Examples:
         | `Set Movement Detection`    text    # Switch to text-based movement detection |
-        | `Set Movement Detection`    orb     # Revert to ORB feature matching |
+        | `Set Movement Detection`    template    # Image-based check (orb and sift are deprecated for movement) |
 
         """
         method = movement_detection.lower()
@@ -1841,6 +1825,7 @@ class VisualTest:
                 f"Supported values are: {', '.join(sorted(self.MOVEMENT_DETECTION_METHODS))}."
             )
         self.movement_detection = method
+        self._movement_detection_explicit = True
         robot_logger.info(f"Movement detection method set to '{method}'.")
 
     @keyword
