@@ -23,25 +23,22 @@ PY = sys.version_info[:2]
 _CAPS = {"pymupdf": ">=1.26.0,<2", "opencv-python-headless": ">=4.8,<5",
          "pydantic-ai-slim": ">=1.107.7,<3"}
 EXPECTATIONS = {
-    (3, 11): {**_CAPS, "numpy": ">=1.26",
-              "scipy": "", "scikit-image": "", "deepdiff": ""},
-    (3, 12): {**_CAPS, "numpy": ">=1.26",
-              "scipy": ">=1.11", "scikit-image": ">=0.22.0", "deepdiff": ">=6.0"},
-    (3, 13): {**_CAPS, "numpy": ">=2.1.0",
-              "scipy": ">=1.11", "scikit-image": ">=0.25.0", "deepdiff": ">=6.0"},
-    (3, 14): {**_CAPS, "numpy": ">=2.1.0",
-              "scipy": ">=1.11", "scikit-image": ">=0.25.0", "deepdiff": ">=6.0"},
-    # first releases with cp315 wheels; scikit-image only as a release candidate
-    (3, 15): {**_CAPS, "numpy": ">=2.5.2",
-              "scipy": ">=1.18.1", "scikit-image": ">=0.27.0rc1", "deepdiff": ">=9.2.1"},
+    (3, 11): {**_CAPS, "numpy": ">=1.26", "deepdiff": ""},
+    (3, 12): {**_CAPS, "numpy": ">=1.26", "deepdiff": ">=6.0"},
+    (3, 13): {**_CAPS, "numpy": ">=2.1.0", "deepdiff": ">=6.0"},
+    (3, 14): {**_CAPS, "numpy": ">=2.1.0", "deepdiff": ">=6.0"},
+    # first releases with cp315 wheels
+    (3, 15): {**_CAPS, "numpy": ">=2.5.2", "deepdiff": ">=9.2.1"},
 }
 
 # packages that must exist on this interpreter (beyond the table)
-# (wand was removed as a dependency — never imported; scipy remains only
-# transitively via scikit-image and is still covered by EXPECTATIONS)
+# (wand was removed as a dependency — never imported)
 PRESENCE = ["opencv-python-headless", "robotframework", "pytesseract"]
 PRESENCE_312_PLUS = ["setuptools"]
 EXTRA_PRESENCE = ["fastapi", "uvicorn", "python-multipart"]
+# packages that must NOT be installed: SSIM is computed with OpenCV
+# (DocTest/ssim.py), so nothing should pull these in again
+ABSENCE = ["scikit-image", "scipy"]
 
 
 def main() -> int:
@@ -66,6 +63,12 @@ def main() -> int:
             version(package)
         except PackageNotFoundError:
             failures.append(f"{package}: missing")
+    for package in ABSENCE:
+        try:
+            resolved = version(package)
+        except PackageNotFoundError:
+            continue
+        failures.append(f"{package}=={resolved}: installed, but no longer a dependency")
     if failures:
         print(f"AUDIT FAILED on {sys.version.split()[0]}:")
         for failure in failures:

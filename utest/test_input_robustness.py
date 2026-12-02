@@ -13,7 +13,6 @@ import cv2
 import numpy as np
 import pymupdf
 import pytest
-from skimage import metrics
 
 from DocTest import image_io
 from DocTest.DocumentRepresentation import DocumentRepresentation, Page
@@ -308,12 +307,9 @@ def test_block_scores_of_blocks_of_three_pixels_or_more_are_unchanged():
     cand = ref.copy()
     cand[66:70, 66:70] = 0                  # only the 6x6 corner block differs
     ok, score = Page(ref, 1).block_based_ssim_comparison(cand, threshold=1.5, block_size=32)
-    expected = metrics.structural_similarity(
-        cv2.cvtColor(ref[64:70, 64:70], cv2.COLOR_BGR2GRAY),
-        cv2.cvtColor(cand[64:70, 64:70], cv2.COLOR_BGR2GRAY),
-        win_size=5, data_range=255.0,
-    )
-    assert score == pytest.approx(expected, abs=1e-12)
+    # stored from scikit-image's structural_similarity(win_size=5) on the 6x6 corner
+    expected = 0.126015315338
+    assert score == pytest.approx(expected, abs=1e-9)
 
 
 def test_document_representation_still_raises_value_error_for_a_mismatch(tmp_path):

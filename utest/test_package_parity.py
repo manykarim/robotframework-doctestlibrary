@@ -44,3 +44,15 @@ def test_extras_present_and_base_dependencies_pure():
         if requirement.lower().startswith(forbidden_prefixes)
     ]
     assert not offending, f"extra-only packages leaked into base deps: {offending}"
+
+
+def test_scikit_image_and_scipy_are_not_dependencies():
+    """SSIM is computed with OpenCV (DocTest/ssim.py, #185)."""
+    from importlib.metadata import metadata
+
+    requirements = metadata("robotframework-doctestlibrary").get_all("Requires-Dist") or []
+    offending = [
+        requirement for requirement in requirements
+        if requirement.lower().startswith(("scikit-image", "scipy"))
+    ]
+    assert not offending, f"no longer needed: {offending}"

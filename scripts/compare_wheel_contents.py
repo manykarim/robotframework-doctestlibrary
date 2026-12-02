@@ -45,7 +45,6 @@ INTENTIONAL_TIGHTENINGS = {
     "opencv-python-headless": {"add": frozenset({"<5"}), "replace": frozenset()},
     # Python 3.15: first releases with cp315 wheels
     "numpy": {"add": frozenset({">=2.5.2"}), "replace": frozenset({">=2.1.0"})},
-    "scikit-image": {"add": frozenset({">=0.27.0rc1"}), "replace": frozenset({">=0.25.0"})},
     "deepdiff": {"add": frozenset({">=9.2.1"}), "replace": frozenset({">=6.0"})},
 }
 
@@ -55,6 +54,8 @@ INTENTIONAL_TIGHTENINGS = {
 INTENTIONAL_REMOVALS = {
     # print-job parsing moved to byte-level readers (fix-print-job-false-passes)
     "parsimonious",
+    # SSIM computed with OpenCV in DocTest/ssim.py (opencv-ssim, #185)
+    "scikit-image",
 }
 
 
