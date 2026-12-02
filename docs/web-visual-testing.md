@@ -81,6 +81,20 @@ Dashboard Header
 
 ## 4. Fighting flakiness
 
+Start with the tools that keep the comparison strict, and reach for tolerances
+last:
+
+1. **Masks** (`ignore_elements=`, `mask=`) for content that legitimately changes:
+   dates, order numbers, ads.
+2. **Stable rendering**: the same browser build, fonts and device-pixel ratio for
+   the baseline and the run (containers help).
+3. **A strict comparison** (`threshold=0`, the default) for everything else.
+
+`ignore_antialiasing` and pixel budgets tolerate font-rendering noise, but they
+cannot tell that noise from a changed character: a price changing from
+`19.99` to `19.98` can pass with them. Use them for cross-browser smoke checks,
+not for pages whose values matter.
+
 - **Capture retry**: when a comparison fails, the page/element is recaptured and
   recompared until `retry_timeout` (default `3s`) expires — late-settling pages
   pass, real regressions still fail with the final diff. Tune with
@@ -133,8 +147,12 @@ Library    DocTest.WebVisualTest    dom_analysis=True    accept_rendering_only=T
 - **Cross-browser tolerance**: `ignore_antialiasing=True` classifies differing
   pixels that sit on rendering edges in *both* images as anti-aliasing and
   excludes them from the verdict (measured: 5065 of 5070 differing pixels in a
-  chromium-vs-firefox pair are edge noise; added elements and changed text keep
-  hundreds of non-edge pixels and still fail). Combine with a small budget:
+  chromium-vs-firefox pair are edge noise). Added elements keep many non-edge
+  pixels and still fail. **A changed character does not reliably fail**: its
+  changed pixels are glyph edges in both images, so they are classified as
+  anti-aliasing (a price `19.99 → 19.98` passed in Chromium with
+  `ignore_antialiasing=True` alone). Combine with a small budget for smoke
+  checks across browsers:
 
 ```robotframework
 Compare Page To Baseline    home    ignore_antialiasing=True    max_diff_pixels=100
@@ -144,7 +162,9 @@ Compare Page To Baseline    home    ignore_antialiasing=True    max_diff_pixels=
   accept a bounded number of meaningfully-changed pixels (per-pixel intensity
   gate `pixel_intensity_threshold=`, default 20/255) — the right tool when
   baselines and CI render fonts slightly differently. Keep budgets small
-  (≤ 0.1%):
+  (≤ 0.1%). A one-character change is often smaller than any useful budget
+  (a changed digit is about 70 pixels), and changes of 20 grey levels or less
+  (a subtle colour change) never count against a budget:
 
 ```robotframework
 Compare Page To Baseline    home    max_diff_ratio=0.001

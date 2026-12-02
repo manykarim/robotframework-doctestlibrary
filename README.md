@@ -873,13 +873,14 @@ The text keywords log the same hints as warnings when a font limits the result.
 
 ### Using pabot to run tests in parallel
 
-Document Testing can be run in parallel using [pabot](https://pabot.org/).  
-However, you need to pass the additional arguments `--artifacts` and `--artifactsinsubfolders` to the `pabot` command, to move the screenshots to the correct subfolder.  
-Otherwise the screenshots will not be visible in the `log.html`
+Document Testing can be run in parallel using [pabot](https://pabot.org/).
+Screenshots are written to each process's own output folder, so pass `--artifacts` and `--artifactsinsubfolders` to let pabot copy them next to the merged `log.html` and rewrite the links. The default timestamped artifact names work.
 
 ```
 pabot --testlevelsplit --processes 8 --artifacts png,jpg,pdf,xml --artifactsinsubfolders /path/to/your/tests/
 ```
+
+Alternatively, `Library    DocTest.VisualTest    embed_screenshots=True` embeds the screenshots in the log and needs no artifact copying.
 
 ### Visual Testing of Web Applications
 

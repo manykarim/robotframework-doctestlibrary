@@ -171,8 +171,16 @@ is AA if it sits on a local 3×3 intensity edge (range > 60) in BOTH images):
 | "Hello World" → "Hollo Warld" | 1573 | 1134 | 439 → caught |
 
 Conclusion: `ignore_antialiasing` + a tiny pixel budget passes cross-engine noise
-while text/content changes retain hundreds of "real" pixels and still fail. DOM
-analysis is the semantic backstop; both compose with the existing LLM assist.
+while added content and larger text changes retain hundreds of "real" pixels and
+still fail. DOM analysis is the semantic backstop; both compose with the existing
+LLM assist.
+
+Later measurements (issue #184) showed the limit of this conclusion: a single
+changed digit (`19.99 → 19.98`) passes with `ignore_antialiasing=True` and
+`max_diff_pixels=100`, and in a Chromium screenshot with `ignore_antialiasing`
+alone, because all of its changed pixels lie on glyph edges. No global tolerance
+separates font-rendering noise from a one-character change; values are checked
+with masks for the dynamic parts and a strict comparison of stable renders.
 
 ### Round-2 proposals
 1. `antialiasing-tolerance` — `ignore_antialiasing=` engine option; AA pixels do

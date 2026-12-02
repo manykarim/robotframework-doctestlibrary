@@ -43,7 +43,9 @@ def diff_dhash(image_path) -> Optional[str]:
     robust to PNG encoder differences. Used for similarity grouping."""
     import cv2
 
-    image = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    from DocTest import image_io
+
+    image = image_io.imread(image_path, cv2.IMREAD_GRAYSCALE)
     if image is None:
         return None
     small = cv2.resize(image, (9, 8), interpolation=cv2.INTER_AREA)

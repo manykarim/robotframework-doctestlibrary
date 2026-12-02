@@ -63,8 +63,7 @@ def _mask_preview_job(file_path: str, page: int, masks: Any, dpi: Optional[int],
 
 def _page_image_job(file_path: str, page: int, dpi: Optional[int],
                     target_png: str) -> Dict[str, Any]:
-    import cv2
-
+    from DocTest import image_io
     from DocTest.DocumentRepresentation import DocumentRepresentation
 
     kwargs: Dict[str, Any] = {}
@@ -76,7 +75,8 @@ def _page_image_job(file_path: str, page: int, dpi: Optional[int],
         if page < 1 or page > len(pages):
             raise ValueError(f"Page {page} out of range (document has {len(pages)} pages)")
         target = pages[page - 1]
-        cv2.imwrite(target_png, target.image)
+        if not image_io.imwrite(target_png, target.image):
+            raise RuntimeError(f"Could not write the page image {target_png}")
         return {
             "page": page,
             "page_count": len(pages),

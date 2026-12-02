@@ -83,7 +83,9 @@ class WebVisualTest(VisualTest):
 
     - ``ignore_elements=`` masks dynamic elements by locator at comparison time
     - ``retry_timeout`` recaptures failing comparisons until the page settles
-    - ``ignore_antialiasing`` / ``max_diff_pixels`` tolerate cross-browser rendering noise
+    - ``ignore_antialiasing`` / ``max_diff_pixels`` tolerate cross-browser rendering noise;
+      they cannot tell a changed character from that noise, so check values with
+      masks for the dynamic parts and a strict comparison of stable renders
     - ``dom_analysis`` / ``accept_rendering_only`` accept style-only changes while
       recording them for review
     - ``split_baselines_by=browser,viewport`` keeps one baseline per configuration
@@ -266,12 +268,12 @@ class WebVisualTest(VisualTest):
         the only rendering, ``context.baseline`` naming the event."""
         if not result_json_enabled(self.result_json):
             return
-        import cv2
+        from DocTest import image_io
 
         status = "FAIL" if event == "missing" else "PASS"
         writer = ComparisonResultWriter(self.output_directory, keyword=keyword_name, library=LIBRARY_NAME,
                                         pabot_index=self.PABOTQUEUEINDEX)
-        image = cv2.imread(str(candidate))
+        image = image_io.imread(candidate)
         images = {}
         rel = writer.save_page_image(image, 1, "candidate")
         if rel:
