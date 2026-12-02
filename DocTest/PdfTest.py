@@ -10,9 +10,13 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Pattern, Tuple
 from DocTest.config import DEFAULT_DPI
-from DocTest.DocumentRepresentation import DocumentRepresentation
+from DocTest.DocumentRepresentation import (
+    DocumentRepresentation,
+    page_count_mismatch_message,
+    require_pages,
+)
 from DocTest.Downloader import is_url, download_file_from_url
-from DocTest.ReferencePromotion import promote_candidate_to_reference
+from DocTest.ReferencePromotion import candidate_page_count, promote_candidate_to_reference
 from DocTest.ResultWriter import RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled, switch_is_on
 from DocTest.PdfStructureComparator import (
     StructureTolerance,
@@ -381,7 +385,11 @@ class PdfTest(object):
             and reference_target is not None
             and not os.path.isfile(reference_target)
         ):
-            promote_candidate_to_reference(reference_target, candidate_document)
+            promote_candidate_to_reference(
+                reference_target,
+                candidate_document,
+                page_count=candidate_page_count(candidate_document, dpi=structure_dpi),
+            )
             robot_logger.info(
                 f"Reference run: reference '{reference_target}' did not exist "
                 "and was created from the candidate."
@@ -413,6 +421,20 @@ class PdfTest(object):
         )
 
         try:
+            if (
+                self.reference_run
+                and reference_target is not None
+                and not reference_repr.page_count
+            ):
+                # A reference without pages (saved before #161 was fixed) is
+                # repaired by a reference run instead of failing it.
+                require_pages(candidate_repr, "candidate")
+                self._promote_on_reference_run(
+                    reference_target, candidate_document, page_count=candidate_repr.page_count
+                )
+                return
+            require_pages(reference_repr, "reference")
+            require_pages(candidate_repr, "candidate")
             differences_detected = False
             reference_snapshot = self._build_document_snapshot(
                 reference_repr,
@@ -426,7 +448,12 @@ class PdfTest(object):
             )
 
             if reference_snapshot['page_count'] != candidate_snapshot['page_count']:
-                promoted = self._promote_on_reference_run(reference_target, candidate_document)
+                promoted = self._promote_on_reference_run(
+                    reference_target, candidate_document, page_count=candidate_repr.page_count
+                )
+                mismatch = page_count_mismatch_message(
+                    reference_snapshot['page_count'], candidate_snapshot['page_count']
+                )
                 self._write_pdf_result(
                     result_writer,
                     status="PASS" if promoted else "FAIL",
@@ -438,13 +465,13 @@ class PdfTest(object):
                     candidate_pages=candidate_snapshot['page_count'],
                     differences=[{
                         "facet": "pages",
-                        "description": "Documents have different number of pages.",
+                        "description": mismatch,
                     }],
                     name=comparison_label,
                 )
                 if promoted:
                     return
-                raise AssertionError("Documents have different number of pages.")
+                raise AssertionError(mismatch)
 
             metadata_requested = compare_all or 'metadata' in compare_set
             signatures_requested = compare_all or 'signatures' in compare_set
@@ -618,7 +645,9 @@ class PdfTest(object):
 
             promoted = False
             if differences_detected:
-                promoted = self._promote_on_reference_run(reference_target, candidate_document)
+                promoted = self._promote_on_reference_run(
+                    reference_target, candidate_document, page_count=candidate_repr.page_count
+                )
             self._write_pdf_result(
                 result_writer,
                 status="PASS" if (promoted or not differences_detected) else "FAIL",
@@ -761,6 +790,8 @@ class PdfTest(object):
             ignore_area=mask_payload,
         )
         try:
+            require_pages(reference_repr, "reference")
+            require_pages(candidate_repr, "candidate")
             result = self._perform_structure_comparison(
                 reference_document=reference_document,
                 candidate_document=candidate_document,
@@ -1278,7 +1309,7 @@ class PdfTest(object):
         )
         robot_logger.info(f"{RESULT_LOG_PREFIX} {rel_path}")
 
-    def _promote_on_reference_run(self, reference_target, candidate_document) -> bool:
+    def _promote_on_reference_run(self, reference_target, candidate_document, page_count=None) -> bool:
         """Save the candidate as new reference if a reference run is active.
 
         Returns True when promotion happened and the comparison shall pass.
@@ -1291,7 +1322,7 @@ class PdfTest(object):
                 "cannot save the candidate as reference."
             )
             return False
-        promote_candidate_to_reference(reference_target, candidate_document)
+        promote_candidate_to_reference(reference_target, candidate_document, page_count=page_count)
         robot_logger.info(
             f"Reference run: candidate saved as new reference "
             f"'{reference_target}'. Detected differences were accepted."

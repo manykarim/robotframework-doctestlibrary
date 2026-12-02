@@ -3,6 +3,7 @@ import tempfile
 import time
 import os
 import cv2
+from DocTest import image_io
 import numpy as np
 import pytesseract
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -176,7 +177,7 @@ class EastTextExtractor:
 
 
     def _load_image(self, image):
-        return cv2.imread(image)
+        return image_io.imread(image)
 
     def _resize_image(self, image, width, height):
         (H, W) = image.shape[:2]
@@ -209,7 +210,7 @@ class EastTextExtractor:
     def _load_assets(self):
         self._get_east()
         start = time.time()
-        self.east_net = cv2.dnn.readNet(self.east)
+        self.east_net = image_io.read_net(self.east)
         end = time.time()
         logger.info('Loaded EAST text detector %.6f seconds ...', end - start)
 

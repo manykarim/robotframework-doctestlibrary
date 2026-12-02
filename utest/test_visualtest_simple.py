@@ -162,7 +162,7 @@ class TestVisualTestScreenshots:
 
         assert result is None
 
-    @patch("cv2.imwrite")
+    @patch("DocTest.image_io.imwrite", return_value=True)
     @patch("os.makedirs")
     def test_add_screenshot_enabled(self, mock_makedirs, mock_imwrite):
         """Test screenshot when enabled."""

@@ -12,10 +12,15 @@ from robot.api import logger as robot_logger
 from robot.api.deco import keyword, library
 from robot.libraries.BuiltIn import BuiltIn
 
-from DocTest.DocumentRepresentation import DocumentRepresentation
+from DocTest import image_io
+from DocTest.DocumentRepresentation import (
+    DocumentRepresentation,
+    page_count_mismatch_message,
+    require_pages,
+)
 from DocTest.Downloader import download_file_from_url, is_url
 from DocTest.PrintJobContent import warn_on_renderer_mismatch
-from DocTest.ReferencePromotion import promote_candidate_to_reference
+from DocTest.ReferencePromotion import candidate_page_count, promote_candidate_to_reference
 from DocTest.ResultWriter import (RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled,
                                   switch_is_on)
 from DocTest.config import DEFAULT_CONFIDENCE
@@ -96,6 +101,10 @@ def count_real_difference_pixels(
     )
     antialiased = differing & on_edge
     return int(differing.sum()), int(antialiased.sum()), int((differing & ~on_edge).sum())
+
+
+# Slack for matchTemplate's float noise in normalized squared differences.
+TEMPLATE_MATCH_EPSILON = 1e-6
 
 
 @library
@@ -332,10 +341,10 @@ class VisualTest:
         | ``blur`` | Blur the image before comparison to reduce visual difference caused by noise |
         | ``threshold`` | Threshold for visual comparison between 0.0000 and 1.0000 . Default is 0.0000. Higher values mean more tolerance for visual differences. |
         | ``block_based_ssim`` | Uses additional block based block-based comparison, to catch differences in smaller areas. Makes only sense, for ``threshold`` > 0 . Default is `False` |
-        | ``max_diff_pixels`` | Pass even if structural comparison fails, as long as at most this many pixels differ (see ``pixel_intensity_threshold``). Tolerates cross-OS anti-aliasing noise without raising ``threshold``. |
+        | ``max_diff_pixels`` | Pass even if structural comparison fails, as long as at most this many pixels differ (see ``pixel_intensity_threshold``). Tolerates cross-OS anti-aliasing noise without raising ``threshold``. A changed character can stay within the budget, and pixels changing by at most ``pixel_intensity_threshold`` (default 20) never count, so use masks and a strict comparison for values. |
         | ``max_diff_ratio`` | Like ``max_diff_pixels`` but as a fraction of all pixels (e.g. ``0.001`` = 0.1%). When both are given, both must hold. |
         | ``pixel_intensity_threshold`` | Minimum grayscale difference (0-255) for a pixel to count towards the budget. Default ``20``. |
-        | ``ignore_antialiasing`` | Exclude differing pixels that lie on a rendering edge in both images (cross-browser/cross-OS anti-aliasing noise) from failure decisions and pixel budgets. Without an explicit budget, all remaining pixels must be anti-aliasing. |
+        | ``ignore_antialiasing`` | Exclude differing pixels that lie on a rendering edge in both images (cross-browser/cross-OS anti-aliasing noise) from failure decisions and pixel budgets. Without an explicit budget, all remaining pixels must be anti-aliasing. A changed character's pixels are glyph edges in both images, so such a change can pass: it cannot be told apart from font-rendering noise. |
         | ``block_size`` | Size of the blocks for block-based comparison. Default is 32. Only relevant for ``block_based_ssim`` |
         | ``llm`` / ``llm_enabled`` | When ``${True}``, summarise differences and forward them to the configured LLM. Default ``${False}``. |
         | ``llm_override`` | Allow an approving LLM verdict to override SSIM/structural failures. Default ``${False}``. |
@@ -458,7 +467,11 @@ class VisualTest:
             and reference_target is not None
             and not os.path.isfile(reference_target)
         ):
-            promote_candidate_to_reference(reference_target, candidate_image)
+            promote_candidate_to_reference(
+                reference_target,
+                candidate_image,
+                page_count=self._candidate_page_count(candidate_image, DPI, kwargs),
+            )
             robot_logger.info(
                 f"Reference run: reference '{reference_target}' did not exist "
                 "and was created from the candidate."
@@ -529,6 +542,28 @@ class VisualTest:
 
         detected_differences: List[Dict[str, Any]] = []
         try:
+            if (
+                self.reference_run
+                and reference_target is not None
+                and not reference_doc.page_count
+            ):
+                # A reference without pages (saved before #161 was fixed) is
+                # repaired by a reference run instead of failing it.
+                require_pages(candidate_doc, "candidate")
+                promote_candidate_to_reference(
+                    reference_target, candidate_image, page_count=candidate_doc.page_count
+                )
+                robot_logger.info(
+                    f"Reference run: reference '{reference_target}' had no pages "
+                    "and was replaced by the candidate."
+                )
+                return
+            require_pages(reference_doc, "reference")
+            require_pages(candidate_doc, "candidate")
+            if reference_doc.page_count != candidate_doc.page_count:
+                raise AssertionError(
+                    page_count_mismatch_message(reference_doc.page_count, candidate_doc.page_count)
+                )
             # Compare visual content through the Page class
             for ref_page, cand_page in reference_doc.iter_page_pairs(candidate_doc):
                 page_notes: List[str] = []
@@ -1161,7 +1196,9 @@ class VisualTest:
 
             if detected_differences and self.reference_run:
                 if reference_target is not None:
-                    promote_candidate_to_reference(reference_target, candidate_image)
+                    promote_candidate_to_reference(
+                        reference_target, candidate_image, page_count=candidate_doc.page_count
+                    )
                     robot_logger.info(
                         f"Reference run: candidate saved as new reference "
                         f"'{reference_target}'. Detected differences were accepted."
@@ -2225,8 +2262,8 @@ class VisualTest:
         if not all_crop_args and any_crop_args:
             raise ValueError("Either provide all crop arguments or none of them.")
 
-        img = DocumentRepresentation(image).pages[0].image
-        original_template = DocumentRepresentation(template).pages[0].image
+        img = self._first_page_image(image, "image")
+        original_template = self._first_page_image(template, "template")
 
         # Log original dimensions for debugging
         robot_logger.debug(f"Original template dimensions: {original_template.shape}")
@@ -2287,12 +2324,19 @@ class VisualTest:
             )
             robot_logger.debug(f"Best match location: {min_loc}")
 
-            top_left = min_loc
-            bottom_right = (top_left[0] + w, top_left[1] + h)
+            top_left = (int(min_loc[0]), int(min_loc[1]))
 
-            # For TM_SQDIFF_NORMED, lower values indicate better matches
-            # A threshold of 0.0 means exact match, higher values allow more differences
-            match = min_val <= threshold
+            # For TM_SQDIFF_NORMED, lower values indicate better matches.
+            # matchTemplate's float noise is up to ~1e-6 (OpenCV 5), so the
+            # threshold gets that slack, and threshold 0.0 ("exact") is
+            # confirmed with the pixels themselves (#183).
+            match = min_val <= threshold + TEMPLATE_MATCH_EPSILON
+            if match and threshold == 0:
+                exact = self._exact_template_position(res, img_gray, template_gray)
+                match = exact is not None
+                if exact is not None:
+                    top_left = exact
+            bottom_right = (top_left[0] + w, top_left[1] + h)
 
             if match:
                 robot_logger.info(
@@ -2306,7 +2350,8 @@ class VisualTest:
                     self.add_screenshot_to_log(img_result, "image_with_template")
             else:
                 robot_logger.info(
-                    f"Template not found. Best match confidence: {1.0 - min_val:.6f}, required: {1.0 - threshold:.6f}"
+                    f"Template not found. Best match confidence: {1.0 - min_val:.6f} "
+                    f"(match value {min_val:.3e}), required: {1.0 - threshold:.6f}"
                 )
                 if take_screenshots:
                     # Show best match attempt for debugging
@@ -2327,7 +2372,8 @@ class VisualTest:
                 }
             else:
                 raise AssertionError(
-                    f"The Template was not found in the Image. Best match confidence: {1.0 - min_val:.6f}, threshold: {1.0 - threshold:.6f}"
+                    f"The Template was not found in the Image. Best match confidence: {1.0 - min_val:.6f} "
+                    f"(match value {min_val:.3e}), threshold: {1.0 - threshold:.6f}"
                 )
 
         elif detection == "sift" or detection == "orb":
@@ -2445,6 +2491,35 @@ class VisualTest:
         if page_number is None:
             return message
         return f"Page {page_number}: {message}"
+
+    @staticmethod
+    def _exact_template_position(result, image_gray, template_gray):
+        """Position where the image region equals the template, best match first.
+
+        Every position within the float-noise slack is a candidate: OpenCV can
+        rank a near-exact region ahead of the exact one.
+        """
+        h, w = template_gray.shape[:2]
+        ys, xs = np.nonzero(result <= TEMPLATE_MATCH_EPSILON)
+        for index in np.argsort(result[ys, xs], kind="stable"):
+            y, x = int(ys[index]), int(xs[index])
+            if np.array_equal(image_gray[y:y + h, x:x + w], template_gray):
+                return (x, y)
+        return None
+
+    @staticmethod
+    def _first_page_image(path, role: str):
+        """First page of a document as an image; fails for documents without pages."""
+        document = DocumentRepresentation(path)
+        try:
+            require_pages(document, role)
+            return document.pages[0].image
+        finally:
+            document.close()
+
+    def _candidate_page_count(self, candidate, dpi, options) -> int:
+        """Pages of a candidate that is about to become the reference."""
+        return candidate_page_count(candidate, dpi=dpi if dpi else self.dpi, **options)
 
     def _raise_comparison_failure(
         self, message: str = "The compared images are different."
@@ -2623,23 +2698,25 @@ class VisualTest:
             screenshot_name = str(
                 str(uuid.uuid1()) + suffix + ".{}".format(self.screenshot_format)
             )
-            if self.PABOTQUEUEINDEX is not None:
-                rel_screenshot_path = str(
-                    self.screenshot_dir
-                    / "{}-{}".format(self.PABOTQUEUEINDEX, screenshot_name)
-                )
-            else:
-                rel_screenshot_path = str(self.screenshot_dir / screenshot_name)
+            # Link the name that is written: pabot rewrites links to the
+            # names it copies artifacts to, and only finds the original name.
+            rel_screenshot_path = str(self.screenshot_dir / screenshot_name)
             abs_screenshot_path = str(
                 self.output_directory / self.screenshot_dir / screenshot_name
             )
-            os.makedirs(os.path.dirname(abs_screenshot_path), exist_ok=True)
-            if self.screenshot_format == "jpg":
-                cv2.imwrite(
-                    abs_screenshot_path, image, [int(cv2.IMWRITE_JPEG_QUALITY), 70]
-                )
-            else:
-                cv2.imwrite(abs_screenshot_path, image)
+            params = (
+                [int(cv2.IMWRITE_JPEG_QUALITY), 70]
+                if self.screenshot_format == "jpg"
+                else []
+            )
+            try:
+                os.makedirs(os.path.dirname(abs_screenshot_path), exist_ok=True)
+                written = image_io.imwrite(abs_screenshot_path, image, params)
+            except OSError:
+                written = False
+            if not written:
+                robot_logger.warn(f"Could not write screenshot {abs_screenshot_path}")
+                return
             robot_logger.info(
                 f'{suffix}:<br><a href="{rel_screenshot_path}" target="_blank"><img src="{rel_screenshot_path}" style="{img_style}"></a>',
                 html=True,

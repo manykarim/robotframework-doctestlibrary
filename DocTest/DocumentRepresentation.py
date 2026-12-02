@@ -11,6 +11,7 @@ from typing import List, Dict, Optional, Tuple, Union, Literal, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pytesseract import Output
 from DocTest.IgnoreAreaManager import IgnoreAreaManager
+from DocTest import image_io
 from DocTest.PdfStructureModels import (
     DocumentStructure,
     PageStructure,
@@ -33,6 +34,24 @@ from DocTest.PrintJobParsing import (
 
 logger = logging.getLogger(__name__)
 
+
+def page_count_mismatch_message(reference_pages: int, candidate_pages: int) -> str:
+    return (
+        "Documents have different number of pages: "
+        f"reference {reference_pages}, candidate {candidate_pages}."
+    )
+
+
+def require_pages(document: "DocumentRepresentation", role: str) -> None:
+    """Fail the comparison when ``document`` has no pages (issue #161).
+
+    A document without pages compares nothing, so it would otherwise pass.
+    """
+    if not document.page_count:
+        raise AssertionError(
+            f"The {role} document {document.file_path} has no pages; it cannot be compared."
+        )
+
 # Constants
 
 
@@ -47,6 +66,26 @@ def _ssim_data_range(image: np.ndarray) -> float:
     """
     info = np.iinfo(image.dtype)
     return float(info.max - info.min)
+
+
+# SSIM's default window; smaller images and blocks use the largest odd
+# window that fits. Below 3 px there is no structure to measure (#186).
+SSIM_WINDOW = 7
+SSIM_MIN_WINDOW = 3
+
+
+def _ssim_window(min_side: int) -> Optional[int]:
+    """Odd SSIM window for a side length, or None when the side is under 3 px."""
+    if min_side >= SSIM_WINDOW:
+        return SSIM_WINDOW
+    window = min_side if min_side % 2 else min_side - 1
+    return window if window >= SSIM_MIN_WINDOW else None
+
+
+def _pixel_similarity(gray_a: np.ndarray, gray_b: np.ndarray) -> Tuple[float, np.ndarray]:
+    """Score and map for images too thin for SSIM: 1 - normalized abs. difference."""
+    similarity = 1.0 - cv2.absdiff(gray_a, gray_b).astype(np.float64) / 255.0
+    return float(similarity.min()), similarity
 
 
 class Page:
@@ -552,9 +591,17 @@ class Page:
             gray_self = cv2.GaussianBlur(gray_self, (kernel_size, kernel_size), 1.5)
             gray_other = cv2.GaussianBlur(gray_other, (kernel_size, kernel_size), 1.5)
 
-        score, diff = metrics.structural_similarity(
-            gray_self, gray_other, full=True, data_range=_ssim_data_range(gray_self)
-        )
+        window = _ssim_window(min(gray_self.shape[:2]))
+        if window is None:
+            score, diff = _pixel_similarity(gray_self, gray_other)
+        else:
+            score, diff = metrics.structural_similarity(
+                gray_self,
+                gray_other,
+                win_size=window,
+                full=True,
+                data_range=_ssim_data_range(gray_self),
+            )
 
         diff = (diff * 255).astype("uint8")
 
@@ -609,38 +656,28 @@ class Page:
                 if np.array_equal(block_ref, block_cand):
                     continue
 
-                # Convert to grayscale
-                block_ref_gray = cv2.cvtColor(block_ref, cv2.COLOR_BGR2GRAY)
-                block_cand_gray = cv2.cvtColor(block_cand, cv2.COLOR_BGR2GRAY)
-
-                # If either block is zero-sized (shouldn't happen unless images mismatch), skip
-                if block_ref_gray.size == 0 or block_cand_gray.size == 0:
-                    continue
-
-                # Determine a `win_size` that does not exceed the block's dimensions.
-                # structural_similarity requires:
-                #    - an odd integer
-                #    - <= the smallest dimension of the image/block
-                # Default is 7, so reduce only if needed.
-                min_side = min(block_ref_gray.shape[0], block_ref_gray.shape[1])
-                if min_side >= 7:
-                    # Use default (7) if block is at least 7×7
-                    win_size = 7
-                else:
-                    # If block is smaller than 7 in any dimension, pick the largest odd integer <= min_side
-                    # (This ensures we do not exceed the partial block dimensions)
-                    if min_side % 2 == 0:
-                        win_size = max(1, min_side - 1)
-                    else:
-                        win_size = min_side
-
-                # Compute SSIM score for the current block using the chosen window size
-                block_score = metrics.structural_similarity(
-                    block_ref_gray,
-                    block_cand_gray,
-                    win_size=win_size,
-                    data_range=_ssim_data_range(block_ref_gray),
+                # A partial edge block thinner than the smallest SSIM window
+                # is scored on a window reaching back into its neighbour (#186).
+                y0 = max(0, y + block_height - SSIM_WINDOW) if block_height < SSIM_MIN_WINDOW else y
+                x0 = max(0, x + block_width - SSIM_WINDOW) if block_width < SSIM_MIN_WINDOW else x
+                block_ref_gray = cv2.cvtColor(
+                    self.image[y0:y+block_height, x0:x+block_width], cv2.COLOR_BGR2GRAY
                 )
+                block_cand_gray = cv2.cvtColor(
+                    other_image[y0:y+block_height, x0:x+block_width], cv2.COLOR_BGR2GRAY
+                )
+
+                window = _ssim_window(min(block_ref_gray.shape[:2]))
+                if window is None:
+                    # the image itself is thinner than 3 px
+                    block_score, _ = _pixel_similarity(block_ref_gray, block_cand_gray)
+                else:
+                    block_score = metrics.structural_similarity(
+                        block_ref_gray,
+                        block_cand_gray,
+                        win_size=window,
+                        data_range=_ssim_data_range(block_ref_gray),
+                    )
 
                 # Track the lowest block SSIM. SSIM ranges over [-1, 1];
                 # keep negative scores (anti-correlated blocks) so inverted
@@ -1164,7 +1201,7 @@ class DocumentRepresentation:
 
     def _load_image(self):
         """Load a single image file as a Page object."""
-        image = cv2.imread(str(self.file_path))
+        image = image_io.imread(self.file_path)
         # For images, the dpi is always 72 (default for OpenCV)
         self.dpi = 72
         if image is None:
@@ -1294,7 +1331,7 @@ class DocumentRepresentation:
         release: bool = None,
     ) -> Iterator[Tuple[Page, Page]]:
         if self.page_count != other.page_count:
-            raise ValueError("Documents have different number of pages.")
+            raise ValueError(page_count_mismatch_message(self.page_count, other.page_count))
         if release is None:
             release = self.stream_pages or other.stream_pages
         for idx in range(self.page_count):
@@ -1346,7 +1383,7 @@ class DocumentRepresentation:
             images = []
             for index in range(file_num):
                 image_file = os.path.join(output_image_directory, f'output-{index + 1}.png')
-                data = cv2.imread(image_file)
+                data = image_io.imread(image_file)
                 if data is None:
                     raise AssertionError(
                         "No OpenCV Image could be created for file {} . Maybe the file is corrupt?".format(self.file_path))
@@ -1458,7 +1495,7 @@ class DocumentRepresentation:
     def compare_with(self, other_doc: 'DocumentRepresentation') -> bool:
         """Compare this document with another document."""
         if self.page_count != other_doc.page_count:
-            raise ValueError("Documents have different number of pages.")
+            raise ValueError(page_count_mismatch_message(self.page_count, other_doc.page_count))
         
         # Compare page by page
         for page_self, page_other in self.iter_page_pairs(other_doc, release=True):
@@ -1548,7 +1585,8 @@ class DocumentRepresentation:
         os.makedirs(output_dir, exist_ok=True)
         for page in self.pages:
             output_path = os.path.join(output_dir, f'page_{page.page_number}.png')
-            cv2.imwrite(output_path, page.image)
+            if not image_io.imwrite(output_path, page.image):
+                logger.warning("Could not write page image %s", output_path)
 
     def compare_visuals(self, other_doc: 'DocumentRepresentation'):
         """Compare images between two documents."""

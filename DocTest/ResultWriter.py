@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional
 
 import cv2
 
+from DocTest import image_io
+
 SCHEMA_VERSION = 1
 RESULTS_DIR_NAME = "doctest_results"
 RESULT_LOG_PREFIX = "DOCTEST_RESULT:"
@@ -194,7 +196,7 @@ class ComparisonResultWriter:
             return None
         self.image_dir.mkdir(parents=True, exist_ok=True)
         rel = Path(RESULTS_DIR_NAME) / self.uid / f"page_{page_number}_{kind}.png"
-        if cv2.imwrite(str(self.output_directory / rel), image):
+        if image_io.imwrite(self.output_directory / rel, image):
             return rel.as_posix()
         return None
 
