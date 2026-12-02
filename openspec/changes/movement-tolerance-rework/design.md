@@ -18,7 +18,7 @@ The design below is the spike's tuned configuration (`scratchpad/issues/spike-B/
 - Keep the runtime at today's level or below.
 
 **Non-Goals**
-- Objects moving over a textured background, or over static content. A shifted region cannot reproduce a background that did not move; that would need per-object segmentation. Documented as a known limit.
+- Objects moving over a textured background, over static content, or away from static content closer than the move distance (the vacated pixels are compared with that content). A shifted region cannot reproduce a background that did not move; that would need per-object segmentation. Documented as a known limit.
 - Changing `get_diff_rectangles` or the result-writer regions.
 
 ## Decisions
@@ -61,7 +61,7 @@ The design below is the spike's tuned configuration (`scratchpad/issues/spike-B/
 - Larger word moves keep the text verdict. Rendering differences of moved text are what the text path exists for.
 
 ### D5 Method selection
-- `compare_images` knows whether the method was chosen: the keyword argument was given, or the library setting differs from the default.
+- `compare_images` knows whether the method was chosen: the keyword argument was given, or `Set Movement Detection` was called. An import-level value keeps the earlier behaviour (PDFs with text use the text path). With it, the image path would meet the limit below on PDFs where a moved value sits next to a static label (measured on `utest/testdata/sample_1_page_moved.pdf`).
 - Only an unchosen method is switched to `text` for PDFs with text on both pages.
 - `orb`/`sift` log `"movement_detection=orb is deprecated for movement checks; the template method is used"` once per instance and run the new check.
 

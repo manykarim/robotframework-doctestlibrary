@@ -220,9 +220,9 @@ class VisualTest:
                 f"Supported values are: {', '.join(sorted(self.MOVEMENT_DETECTION_METHODS))}."
             )
         self.movement_detection = movement_method
-        # an import value other than the default counts as a choice; the
-        # default itself cannot be told apart from "not given"
-        self._movement_detection_explicit = movement_method != self.MOVEMENT_DETECTION_DEFAULT
+        # only a keyword argument or Set Movement Detection overrides the text
+        # path for PDFs; an import setting keeps the earlier behaviour
+        self._movement_detection_explicit = False
         self.template_detection = (
             self._normalize_template_detection(template_detection)
             if template_detection

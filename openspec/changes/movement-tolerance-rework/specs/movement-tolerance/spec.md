@@ -60,7 +60,7 @@ For PDFs compared through their text, a region without text SHALL fail, and a re
 - **THEN** the comparison passes
 
 ### Requirement: An explicit movement method is respected
-A `movement_detection` given to the keyword, set with `Set Movement Detection` or imported with a non-default value SHALL be used as given. Only without such a choice SHALL PDFs with text use the text-based movement check.
+A `movement_detection` given to the keyword or set with `Set Movement Detection` SHALL be used as given. Otherwise, including a value set at library import, PDFs with text SHALL use the text-based movement check, as before.
 
 #### Scenario: Template method on a PDF
 - **WHEN** `Compare Images` compares two PDFs with text, with `move_tolerance=5` and `movement_detection=template`

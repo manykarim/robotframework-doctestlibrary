@@ -429,7 +429,7 @@ With `move_tolerance=N`, a page that differs passes only when every changed regi
 - moves below one pixel are accepted when the anti-aliasing just shifted (one edge darker, the other lighter);
 - small changes are checked too: a page never passes because its differences were too small to analyse.
 
-PDFs with text use the text positions (`movement_detection=text`, the default for them) unless a method is given explicitly. Known limits: an object moving over a textured background or over static content cannot be explained by one shift and fails; mask such areas instead.
+PDFs with text use the text positions (`movement_detection=text`, the default for them) unless a method is given to `Compare Images` or set with `Set Movement Detection`. Known limits of the image check: an object moving over a textured background, over static content, or away from static content closer than the move distance cannot be explained by one shift and fails; mask such areas instead.
 
 `movement_detection=orb` and `sift` are deprecated for movement checks and use the same check as `template` (they stay available for `Image Should Contain Template`).
 
