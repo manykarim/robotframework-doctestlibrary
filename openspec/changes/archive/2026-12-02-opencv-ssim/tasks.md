@@ -15,8 +15,8 @@
 ## 3. Tests
 
 - [x] 3.1 `utest/test_ssim.py`: golden scores and threshold hashes, input validation; replace the scikit-image call in `utest/test_input_robustness.py` with a stored value
-- [ ] 3.2 Full `utest`, targeted atest suites, dashboard tests, wheel parity gate and audit, ruff and mypy
+- [x] 3.2 Full `utest`, targeted atest suites, dashboard tests, wheel parity gate and audit, ruff and mypy (the full suites ran in CI on Python 3.11 to 3.15 and Windows; the local run was stopped for low memory)
 
 ## 4. Verification
 
-- [ ] 4.1 CI green on the pull request
+- [x] 4.1 CI green on the pull request
