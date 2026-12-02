@@ -1,3 +1,4 @@
+import inspect
 import json
 import logging
 import os
@@ -20,6 +21,7 @@ from DocTest.DocumentRepresentation import (
 )
 from DocTest.Downloader import download_file_from_url, is_url
 from DocTest.PrintJobContent import warn_on_renderer_mismatch
+from DocTest.MaskValidation import unknown_arguments_message
 from DocTest.ReferencePromotion import candidate_page_count, promote_candidate_to_reference
 from DocTest.ResultWriter import (RESULT_LOG_PREFIX, ComparisonResultWriter, result_json_enabled,
                                   switch_is_on)
@@ -326,7 +328,7 @@ class VisualTest:
         | ``reference_image`` | Path or URL of the Reference Image/Document, your expected result. May be .pdf, .ps, .pcl or image files |
         | ``candidate_image`` | Path or URL of the Candidate Image/Document, that's the one you want to test. May be .pdf, .ps, .pcl or image files |
         | ``placeholder_file`` | Path to a ``.json`` which defines areas that shall be ignored for comparison. Those parts will be replaced with solid placeholders  |
-        | ``mask`` | Same purpose as ``placeholder_file`` but instead of a file path, this is either ``json`` , a ``dict`` , a ``list`` or a ``string`` which defines the areas to be ignored  |
+        | ``mask`` | Same purpose as ``placeholder_file`` but instead of a file path, this is either ``json`` , a ``dict`` , a ``list``, a ``string`` (``top:10;bottom:10``) or the path of a ``.json`` mask file. Combined with ``placeholder_file``, both apply. A mask with ``page`` applies to that page only, for every mask type. Invalid masks fail the keyword with a message naming the mask and the problem. |
         | ``check_text_content`` | In case of visual differences: Is it acceptable, if only the text content in the different areas is equal |
         | ``move_tolerance`` | In case of visual differences: Is is acceptable, if only parts in the different areas are moved by ``move_tolerance`` pixels  |
         | ``movement_detection`` | Override movement detection method for this comparison. Options: ``template``, ``orb``, ``sift``, ``text``. Defaults to the library-level setting. |
@@ -369,14 +371,14 @@ class VisualTest:
         | `Compare Images`   reference.pdf   candidate.pdf   llm=${True}   llm_prompt=Please output JSON decision | Summarise differences and ask the configured LLM to decide whether the mismatch may pass
 
         Special Examples with ``mask``:
-        | `Compare Images`   reference.pdf   candidate.pdf   mask={"page": "all", type: "coordinate", "x": 0, "y": 0, "width": 100, "height": 100}     #Excludes a rectangle from comparison
+        | `Compare Images`   reference.pdf   candidate.pdf   mask={"page": "all", "type": "coordinates", "x": 0, "y": 0, "width": 100, "height": 100}     #Excludes a rectangle from comparison
 
         | ${top_mask}    Create Dictionary    page=1    type=area    location=top    percent=10
         | ${bottom_mask}    Create Dictionary    page=all    type=area    location=bottom    percent=10
         | ${masks}    Create List    ${top_mask}    ${bottom_mask}
         | `Compare Images`     reference.pdf    candidate.pdf    mask=${masks}      #Excludes an area and a rectangle from comparison
 
-        | ${mask}    Create Dictionary    page=1    type=coordinate    x=0    y=0    width=100    height=100
+        | ${mask}    Create Dictionary    page=1    type=coordinates    x=0    y=0    width=100    height=100
         | `Compare Images`    reference.pdf    candidate.pdf    mask=${mask}    #Excludes a rectangle from comparison
 
         | `Compare Images`    reference.pdf    candidate.pdf    mask=top:10;bottom:10   #Excludes two areas top and bottom with 10% from comparison
@@ -437,6 +439,9 @@ class VisualTest:
             if stream_documents_override is None
             else bool(stream_documents_override)
         )
+        # whatever is left goes to DocumentRepresentation, which reads only
+        # these; anything else is a typo that would silently change the test
+        self._drop_unknown_arguments(kwargs)
 
         # Reference promotion only targets local reference paths, never URLs
         reference_target = None if is_url(reference_image) else reference_image
@@ -2491,6 +2496,32 @@ class VisualTest:
         if page_number is None:
             return message
         return f"Page {page_number}: {message}"
+
+    # Options of Compare Images taken from **kwargs, besides its named
+    # parameters, and the DocumentRepresentation options it forwards.
+    COMPARE_IMAGES_OPTIONS = frozenset({
+        "llm", "llm_enabled", "use_llm", "llm_override", "llm_prompt", "llm_visual_prompt",
+        "llm_provider", "llm_models", "llm_vision_models", "llm_api_key", "llm_base_url",
+        "llm_temperature", "llm_max_output_tokens", "llm_request_timeout", "llm_output_retries",
+        "azure_openai_endpoint", "azure_openai_deployment", "azure_openai_api_version",
+        "azure_openai_api_key", "name", "context", "max_diff_pixels", "max_diff_ratio",
+        "pixel_intensity_threshold", "ignore_antialiasing", "stream_documents", "page_cache_size",
+    })
+    DOCUMENT_OPTIONS = frozenset({"tesseract_config", "ignore_printfactory_envelope", "printing_papersize"})
+
+    def _known_compare_arguments(self):
+        named = set(inspect.signature(self.compare_images).parameters) - {"kwargs"}
+        return named | self.COMPARE_IMAGES_OPTIONS | self.DOCUMENT_OPTIONS
+
+    def _drop_unknown_arguments(self, options: Dict[str, Any], keyword: str = "Compare Images"):
+        """Remove and report keyword arguments Compare Images does not know (#180)."""
+        known = self._known_compare_arguments()
+        unknown = [key for key in options if key not in known and key not in self.DOCUMENT_OPTIONS]
+        if not unknown:
+            return
+        robot_logger.warn(unknown_arguments_message(keyword, unknown, known))
+        for key in unknown:
+            options.pop(key)
 
     @staticmethod
     def _exact_template_position(result, image_gray, template_gray):

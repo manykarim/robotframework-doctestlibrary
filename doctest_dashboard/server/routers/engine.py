@@ -7,7 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 from doctest_dashboard.ingest import asset_token
-from doctest_dashboard.masks import MaskError, validate_pattern_masks
+from doctest_dashboard.masks import MaskError, validate_masks
 from doctest_dashboard.review import recompare_refusal
 from doctest_dashboard.server.schemas import (
     MaskPreviewRequest,
@@ -43,10 +43,7 @@ def mask_preview(request: MaskPreviewRequest, state: AppState = Depends(get_stat
     path = Path(request.file)
     if not state.config.is_within_roots(path):
         raise HTTPException(status_code=403, detail="File outside configured roots")
-    try:
-        validate_pattern_masks(_as_mask_list(request.masks))
-    except MaskError as error:
-        raise HTTPException(status_code=422, detail=str(error))
+    _validate_or_422(request.masks)
     mask_types = {m.get("type") for m in _as_mask_list(request.masks)}
     if (mask_types & PATTERN_TYPES) and path.suffix.lower() not in (
         ".pdf",) and not state.engine.ocr_available:
@@ -84,11 +81,15 @@ def page_image(file: str, page: int = 1, dpi: Optional[int] = None,
     }
 
 
-def _run_recompare(state: AppState, comparison: dict, masks, settings) -> dict:
+def _validate_or_422(masks) -> None:
     try:
-        validate_pattern_masks(_as_mask_list(masks))
-    except MaskError as error:
+        validate_masks(masks)
+    except (MaskError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error))
+
+
+def _run_recompare(state: AppState, comparison: dict, masks, settings) -> dict:
+    _validate_or_422(masks)
     refusal = recompare_refusal(comparison)
     if refusal:
         raise HTTPException(status_code=409, detail=refusal)
@@ -105,6 +106,8 @@ def _run_recompare(state: AppState, comparison: dict, masks, settings) -> dict:
         outcome = state.engine.recompare(reference, candidate, masks, settings)
     except TimeoutError as error:
         raise HTTPException(status_code=504, detail=str(error))
+    except (ValueError, FileNotFoundError) as error:
+        raise HTTPException(status_code=400, detail=str(error))
     sidecar = outcome["result"]
     scratch = Path(outcome["scratch_dir"])
     for page in sidecar.get("pages", []):
@@ -185,6 +188,7 @@ def recompare_batch(request: RecompareBatchRequest, state: AppState = Depends(ge
     else:
         raise HTTPException(
             status_code=400, detail="Provide comparison_ids or masks_file")
+    _validate_or_422(request.masks)  # once, as a client error, before any work
     results = []
     for comparison in comparisons:
         try:

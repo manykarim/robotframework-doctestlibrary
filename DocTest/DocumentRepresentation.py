@@ -10,6 +10,7 @@ from typing import List, Dict, Optional, Tuple, Union, Literal, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pytesseract import Output
 from DocTest.IgnoreAreaManager import IgnoreAreaManager
+from DocTest.MaskValidation import mask_applies_to_page, validate_ignore_areas
 from DocTest import image_io
 from DocTest.ssim import structural_similarity
 from DocTest.PdfStructureModels import (
@@ -742,6 +743,9 @@ class Page:
 
     def _process_ignore_area(self, ignore_area: Dict):
         """Process each ignore area based on its type and convert it into pixel-based coordinates."""
+        # a mask scoped to another page does not apply here, whatever its type (#162)
+        if not mask_applies_to_page(ignore_area, self.page_number):
+            return
         ignore_area_type = ignore_area.get('type')
         
         if ignore_area_type in ['pattern', 'line_pattern', 'word_pattern']:
@@ -767,8 +771,8 @@ class Page:
         import re
         pattern = ignore_area.get('pattern')
         pattern_type = ignore_area.get('type') or 'pattern'
-        xoffset = int(ignore_area.get('xoffset', 0))
-        yoffset = int(ignore_area.get('yoffset', 0))
+        xoffset = int(float(ignore_area.get('xoffset', 0)))
+        yoffset = int(float(ignore_area.get('yoffset', 0)))
 
         def matches(text: str) -> bool:
             # Match the original-case text first (consistent with the PDF text
@@ -877,8 +881,8 @@ class Page:
         import re
         pattern_type = ignore_area.get('type') or ignore_area.get('pattern_type')
         pattern = ignore_area.get('pattern')
-        xoffset = int(ignore_area.get('xoffset', 0))
-        yoffset = int(ignore_area.get('yoffset', 0))
+        xoffset = int(float(ignore_area.get('xoffset', 0)))
+        yoffset = int(float(ignore_area.get('yoffset', 0)))
         search_pattern = re.compile(pattern)
         if pattern_type == "word_pattern":
             if self.pdf_text_words:
@@ -906,8 +910,8 @@ class Page:
         """Handle pattern-based ignore areas by searching the page for text patterns."""
         # import re
         # pattern = ignore_area.get('pattern')
-        # xoffset = int(ignore_area.get('xoffset', 0))
-        # yoffset = int(ignore_area.get('yoffset', 0))
+        # xoffset = int(float(ignore_area.get('xoffset', 0)))
+        # yoffset = int(float(ignore_area.get('yoffset', 0)))
 
         if self.ocr_performed:
             self._process_pattern_ignore_area_from_ocr(ignore_area)
@@ -945,25 +949,21 @@ class Page:
         
     def _process_area_ignore_area(self, ignore_area: Dict):
         """Handle area-based ignore areas (e.g., 'top', 'bottom', 'left', 'right') as percentages."""
-        page = ignore_area.get('page', 'all')
-        # Cast the page number to an integer if it is not 'all'
-        if page != 'all':
-            page = int(page)
-        if page == 'all' or page == self.page_number:
-            location = ignore_area.get('location', None)
-            percent = int(ignore_area.get('percent', 10))
-            x, y, w, h = 0, 0, self.image.shape[1], self.image.shape[0]
-            if location == 'top':
-                h = int(self.image.shape[0] * percent / 100)
-            elif location == 'bottom':
-                h = int(self.image.shape[0] * percent / 100)
-                y = self.image.shape[0] - h
-            elif location == 'left':
-                w = int(self.image.shape[1] * percent / 100)
-            elif location == 'right':
-                w = int(self.image.shape[1] * percent / 100)
-                x = self.image.shape[1] - w
-            self.pixel_ignore_areas.append({"x": x, "y": y, "width": w, "height": h})
+        # the page scope is checked in _process_ignore_area
+        location = ignore_area.get('location', None)
+        percent = float(ignore_area.get('percent', 10))
+        x, y, w, h = 0, 0, self.image.shape[1], self.image.shape[0]
+        if location == 'top':
+            h = int(self.image.shape[0] * percent / 100)
+        elif location == 'bottom':
+            h = int(self.image.shape[0] * percent / 100)
+            y = self.image.shape[0] - h
+        elif location == 'left':
+            w = int(self.image.shape[1] * percent / 100)
+        elif location == 'right':
+            w = int(self.image.shape[1] * percent / 100)
+            x = self.image.shape[1] - w
+        self.pixel_ignore_areas.append({"x": x, "y": y, "width": w, "height": h})
 
     def _get_text(self, force_ocr: bool = False, ocr_engine: Literal['tesseract', 'east'] = 'tesseract', confidence: int = DEFAULT_CONFIDENCE, tesseract_config: str = TESSERACT_CONFIG, **kwargs):
         """Extract text content from the page image."""
@@ -1171,8 +1171,10 @@ class DocumentRepresentation:
         self.metadata: Dict = {}
         self.sigflags: Optional[int] = None
 
-        self.load_document()
+        # masks are read and validated before the document is loaded, so an
+        # invalid mask fails fast and leaves no document handle open
         self.create_abstract_ignore_areas(ignore_area_file, ignore_area)
+        self.load_document()
         self.create_pixel_based_ignore_areas(force_ocr)
 
         if self.contains_barcodes and not self.stream_pages:
@@ -1502,13 +1504,11 @@ class DocumentRepresentation:
         return True
 
     def create_abstract_ignore_areas(self, ignore_area_file: Union[str, dict, list], ignore_area: Union[str, dict, list]):
-        """Read ignore areas from the provided file or mask and return a list of ignore areas."""
-        if ignore_area_file:
-            ignore_area_manager = IgnoreAreaManager(ignore_area_file=ignore_area_file)
-            self.abstract_ignore_areas = ignore_area_manager.read_ignore_areas()
-        elif ignore_area:
-            ignore_area_manager = IgnoreAreaManager(mask=ignore_area)
-            self.abstract_ignore_areas = ignore_area_manager.read_ignore_areas()
+        """Read the masks of the mask file and the inline mask, combined, and validate them."""
+        if not ignore_area_file and not ignore_area:
+            return
+        ignore_area_manager = IgnoreAreaManager(ignore_area_file=ignore_area_file, mask=ignore_area)
+        self.abstract_ignore_areas = validate_ignore_areas(ignore_area_manager.read_ignore_areas())
 
     def create_pixel_based_ignore_areas(self, force_ocr: bool = False):
         """Apply ignore areas to each page of the document."""
@@ -1523,6 +1523,8 @@ class DocumentRepresentation:
         if not self.abstract_ignore_areas:
             return
         for ignore_area in self.abstract_ignore_areas:
+            if not mask_applies_to_page(ignore_area, page.page_number):
+                continue  # and no OCR for a pattern mask of another page
             if ignore_area.get('type') in ['pattern', 'line_pattern', 'word_pattern']:
                 if (force_ocr or not page.pdf_text_data) and not page.ocr_performed:
                     page.apply_ocr(ocr_engine=self.ocr_engine)

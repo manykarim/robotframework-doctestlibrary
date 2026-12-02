@@ -1,9 +1,7 @@
 """Unit tests for IgnoreAreaManager module."""
 
-import logging
-from unittest.mock import mock_open, patch
-
 import numpy as np
+import pytest
 
 from DocTest.IgnoreAreaManager import IgnoreAreaManager
 
@@ -36,38 +34,28 @@ class TestIgnoreAreaManager:
         assert manager.mask is None
         assert manager.ignore_areas == []
 
-    @patch(
-        "builtins.open",
-        new_callable=mock_open,
-        read_data='[{"page": 1, "type": "area"}]',
-    )
-    def test_load_ignore_area_file_success(self, mock_file):
+    def test_load_ignore_area_file_success(self, tmp_path):
         """Test successful loading of ignore area file."""
-        manager = IgnoreAreaManager(ignore_area_file="test.json")
+        mask_file = tmp_path / "test.json"
+        mask_file.write_text('[{"page": 1, "type": "area"}]', encoding="utf-8")
+        manager = IgnoreAreaManager(ignore_area_file=str(mask_file))
         result = manager._load_ignore_area_file()
 
         assert result == [{"page": 1, "type": "area"}]
-        mock_file.assert_called_once_with("test.json", "r")
 
-    @patch("builtins.open", side_effect=IOError("File not found"))
-    def test_load_ignore_area_file_io_error(self, mock_file, caplog):
-        """Test loading ignore area file with IO error."""
-        manager = IgnoreAreaManager(ignore_area_file="nonexistent.json")
-        with caplog.at_level(logging.ERROR, logger="DocTest.IgnoreAreaManager"):
-            result = manager._load_ignore_area_file()
-
-        assert result is None
-        assert len(caplog.records) >= 2  # Two log messages
-
-    @patch("builtins.open", new_callable=mock_open, read_data="invalid json")
-    def test_load_ignore_area_file_json_error(self, mock_file):
-        """Test loading ignore area file with invalid JSON raises exception."""
-        manager = IgnoreAreaManager(ignore_area_file="invalid.json")
-
-        try:
+    def test_load_ignore_area_file_missing_raises(self, tmp_path):
+        """A missing mask file is an error naming the file (#179)."""
+        manager = IgnoreAreaManager(ignore_area_file=str(tmp_path / "nonexistent.json"))
+        with pytest.raises(FileNotFoundError, match="nonexistent.json"):
             manager._load_ignore_area_file()
-        except Exception:
-            pass  # Expected to raise exception
+
+    def test_load_ignore_area_file_json_error(self, tmp_path):
+        """Invalid JSON in a mask file is an error naming the file."""
+        mask_file = tmp_path / "invalid.json"
+        mask_file.write_text("invalid json", encoding="utf-8")
+        manager = IgnoreAreaManager(ignore_area_file=str(mask_file))
+        with pytest.raises(ValueError, match="invalid.json"):
+            manager._load_ignore_area_file()
 
     def test_parse_mask_dict(self):
         """Test parsing mask when it's a dictionary."""
@@ -116,27 +104,24 @@ class TestIgnoreAreaManager:
         ]
         assert result == expected
 
-    def test_parse_mask_string_invalid_location(self, caplog):
-        """Test parsing mask string with invalid location."""
-        mask = "invalid:10"
-        manager = IgnoreAreaManager(mask=mask)
-        with caplog.at_level(logging.WARNING, logger="DocTest.IgnoreAreaManager"):
-            result = manager._parse_mask()
+    def test_parse_mask_string_invalid_location(self):
+        """An invalid shorthand location is an error (#179)."""
+        manager = IgnoreAreaManager(mask="invalid:10")
+        with pytest.raises(ValueError, match="invalid location"):
+            manager._parse_mask()
 
-        assert result == []
-        assert len(caplog.records) == 1
-        assert "invalid location" in caplog.records[0].message
+    def test_parse_mask_string_invalid_percent(self):
+        """A non-numeric shorthand percent is an error (#179)."""
+        manager = IgnoreAreaManager(mask="top:invalid")
+        with pytest.raises(ValueError, match="not a number"):
+            manager._parse_mask()
 
-    def test_parse_mask_string_invalid_percent(self, caplog):
-        """Test parsing mask string with invalid percent."""
-        mask = "top:invalid"
-        manager = IgnoreAreaManager(mask=mask)
-        with caplog.at_level(logging.WARNING, logger="DocTest.IgnoreAreaManager"):
-            result = manager._parse_mask()
-
-        assert result == []
-        assert len(caplog.records) == 1
-        assert "not a number" in caplog.records[0].message
+    def test_parse_mask_string_decimal_percent(self):
+        """Decimal percentages are accepted."""
+        manager = IgnoreAreaManager(mask="top:2.5")
+        assert manager._parse_mask() == [
+            {"page": "all", "type": "area", "location": "top", "percent": "2.5"}
+        ]
 
     def test_parse_mask_string_empty(self):
         """Test parsing empty mask string."""
@@ -158,14 +143,11 @@ class TestIgnoreAreaManager:
         ]
         assert result == expected
 
-    @patch(
-        "builtins.open",
-        new_callable=mock_open,
-        read_data='[{"page": 1, "type": "area"}]',
-    )
-    def test_read_ignore_areas_from_file(self, mock_file):
+    def test_read_ignore_areas_from_file(self, tmp_path):
         """Test reading ignore areas from file."""
-        manager = IgnoreAreaManager(ignore_area_file="test.json")
+        mask_file = tmp_path / "test.json"
+        mask_file.write_text('[{"page": 1, "type": "area"}]', encoding="utf-8")
+        manager = IgnoreAreaManager(ignore_area_file=str(mask_file))
         result = manager.read_ignore_areas()
 
         assert result == [{"page": 1, "type": "area"}]
@@ -185,26 +167,36 @@ class TestIgnoreAreaManager:
 
         assert result == []
 
-    @patch(
-        "builtins.open", new_callable=mock_open, read_data='{"page": 1, "type": "area"}'
-    )
-    def test_read_ignore_areas_single_dict(self, mock_file):
+    def test_read_ignore_areas_single_dict(self, tmp_path):
         """Test reading ignore areas when file contains single dict (not list)."""
-        manager = IgnoreAreaManager(ignore_area_file="test.json")
+        mask_file = tmp_path / "test.json"
+        mask_file.write_text('{"page": 1, "type": "area"}', encoding="utf-8")
+        manager = IgnoreAreaManager(ignore_area_file=str(mask_file))
         result = manager.read_ignore_areas()
 
         assert result == [{"page": 1, "type": "area"}]
 
-    def test_parse_mask_string_missing_colon(self, caplog):
-        """Test parsing mask string without colon separator."""
-        mask = "top10"
-        manager = IgnoreAreaManager(mask=mask)
-        with caplog.at_level(logging.WARNING, logger="DocTest.IgnoreAreaManager"):
-            result = manager._parse_mask()
+    def test_parse_mask_string_missing_colon(self):
+        """A shorthand entry without a colon is an error (#179)."""
+        manager = IgnoreAreaManager(mask="top10")
+        with pytest.raises(ValueError, match="Expected format"):
+            manager._parse_mask()
 
-        assert result == []
-        assert len(caplog.records) == 1
-        assert "Expected format" in caplog.records[0].message
+    def test_file_and_inline_mask_are_combined(self, tmp_path):
+        """Masks of placeholder_file and mask are both returned, file first (#179)."""
+        mask_file = tmp_path / "bottom.json"
+        mask_file.write_text('[{"page": "all", "type": "area", "location": "bottom", "percent": 10}]',
+                             encoding="utf-8")
+        manager = IgnoreAreaManager(ignore_area_file=str(mask_file), mask="top:10")
+        assert [area["location"] for area in manager.read_ignore_areas()] == ["bottom", "top"]
+
+    def test_json_path_given_as_mask_is_loaded(self, tmp_path):
+        """A .json path passed as mask is read as a mask file (#179)."""
+        mask_file = tmp_path / "masks.json"
+        mask_file.write_text('[{"type": "area", "location": "top", "percent": 5}]', encoding="utf-8")
+        assert IgnoreAreaManager(mask=str(mask_file)).read_ignore_areas()[0]["location"] == "top"
+        with pytest.raises(FileNotFoundError):
+            IgnoreAreaManager(mask=str(tmp_path / "missing.json")).read_ignore_areas()
 
 
 class TestAreaMaskExecution:
@@ -305,7 +297,7 @@ class TestAreaMaskExecution:
         page = self._make_page(height=1000, width=800, page_number=1)
         ignore_area = {"page": 3, "type": "area", "location": "top", "percent": "10"}
 
-        page._process_area_ignore_area(ignore_area)
+        page._process_ignore_area(ignore_area)
 
         assert len(page.pixel_ignore_areas) == 0
 
@@ -413,8 +405,8 @@ class TestAreaMaskExecution:
         page2 = self._make_page(height=1000, width=800, page_number=2)
 
         for area in areas:
-            page1._process_area_ignore_area(area)
-            page2._process_area_ignore_area(area)
+            page1._process_ignore_area(area)
+            page2._process_ignore_area(area)
 
         # Page 1 gets: top (page=1 match) + left (page=all)
         assert len(page1.pixel_ignore_areas) == 2
