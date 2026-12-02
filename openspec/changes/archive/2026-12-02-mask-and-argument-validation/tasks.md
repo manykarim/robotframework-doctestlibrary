@@ -27,4 +27,4 @@
 
 - [x] 5.1 Mask documentation (README / keyword docs): page scope for every type, validation errors, combined sources
 - [x] 5.2 Full `utest`, dashboard tests, targeted atest suites, ruff, mypy (targeted: 420 mask and compare unit tests, 139 dashboard tests, 113 acceptance tests; the full suites run in CI)
-- [ ] 5.3 CI green on the pull request
+- [x] 5.3 CI green on the pull request
