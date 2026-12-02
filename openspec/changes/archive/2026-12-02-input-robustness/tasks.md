@@ -38,4 +38,4 @@
 
 - [x] 7.1 Rerun the issue reproductions (spike suites) against the implementation
 - [x] 7.2 Full `utest`, targeted atest suites (Compare, PdfContent, TemplateDetection, ReferenceRun, PrintJobs), dashboard tests, ruff and mypy
-- [ ] 7.3 CI green on the pull request
+- [x] 7.3 CI green on the pull request
