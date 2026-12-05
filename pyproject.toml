@@ -1,6 +1,6 @@
 [project]
 name = "robotframework-doctestlibrary"
-version = "0.36.0"
+version = "0.37.0"
 description = "A library for Visual Document Testing"
 readme = "README.md"
 license = { text = "Apache-2.0" }
