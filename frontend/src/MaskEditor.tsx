@@ -64,6 +64,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
   const [previewBoxes, setPreviewBoxes] = useState<Region[]>([]);
   const [diffRegions, setDiffRegions] = useState<Region[]>([]);
   const [showDiffRegions, setShowDiffRegions] = useState(true);
+  const [userScale, setUserScale] = useState<number | null>(null);
   const [message, setMessage] = useState<{ kind: string; text: string } | null>(null);
   const [recompareResult, setRecompareResult] = useState<string | null>(null);
   const [recompareAllowed, setRecompareAllowed] = useState(true);
@@ -154,7 +155,8 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
   }, [patternKey, docFile, pageNo]);
 
   // fit both dimensions so tall pages do not overflow the viewport
-  const scale = Math.min(1, 900 / imageSize.width, 640 / imageSize.height);
+  const fitScale = Math.min(1, 900 / imageSize.width, 640 / imageSize.height);
+  const scale = userScale ?? fitScale;
 
   const updateMask = (index: number, patch: Partial<MaskEntry>) => {
     setMasks((current) => current.map((mask, i) => (i === index ? { ...mask, ...patch } : mask)));
@@ -401,6 +403,35 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
             )}
           </>
         )}
+      </div>
+
+      <div className="toolbar">
+        <label className="note" htmlFor="editor-scale">Scale</label>
+        <input
+          id="editor-scale"
+          data-testid="editor-scale"
+          type="range"
+          min={10}
+          max={200}
+          step={5}
+          value={Math.round(scale * 100)}
+          onChange={(e) => setUserScale(parseInt(e.target.value, 10) / 100)}
+        />
+        <input
+          data-testid="editor-scale-input"
+          type="number"
+          min={10}
+          max={400}
+          step={5}
+          value={Math.round(scale * 100)}
+          onChange={(e) => {
+            const percent = parseInt(e.target.value, 10);
+            if (percent >= 10 && percent <= 400) setUserScale(percent / 100);
+          }}
+          style={{ width: 70 }}
+        />
+        <span className="note">%</span>
+        <button data-testid="editor-scale-fit" onClick={() => setUserScale(null)}>Fit</button>
       </div>
 
       {message && (
