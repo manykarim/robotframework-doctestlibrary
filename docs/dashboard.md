@@ -155,6 +155,8 @@ Accepting or rejecting in the dashboard immediately turns a red gate green — r
 
 Open it via **Mask Editor** in the top bar, or — the fastest path — step to a detected diff region in the viewer (`n`/`p` or the *next diff* button) and click **Add ignore mask**: the editor opens pre-seeded with a coordinate mask covering that region (plus padding).
 
+The page is fitted to the editor by default. The **Scale** slider/number field below the mask file row zooms it (10–400 %), and **Fit** restores the automatic fit. The Masks panel stays to the left of the page at every scale.
+
 The editor reads and writes the **exact mask schema** the library consumes (`IgnoreAreaManager`) — nothing proprietary:
 
 - **Coordinates masks** — draw by dragging on the page, move/resize with handles, or type exact values. The unit selector (`px`/`mm`/`cm`/`pt`) converts for display only using the **rendering DPI shown in the banner** (sourced from the comparison sidecar); the file stores whatever unit you chose. The banner appears for PDF, PCL and PostScript documents, and for images as soon as a mask uses mm, cm or pt.

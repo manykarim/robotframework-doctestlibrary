@@ -267,3 +267,28 @@ def test_j18_labels_dpi_and_regionless_failures(page: Page, server_url, workspac
     pdf_run = _ingest(page, server_url, pdf_xml)
     _open(page, server_url, _comparison(api, pdf_run, "Changed Pdf"))
     expect(page.get_by_test_id("dpi-banner")).to_contain_text("DPI")
+
+
+def test_mask_editor_scale_resizes_canvas_and_keeps_masks_panel_left(page: Page, server_url, workspace):
+    reference, _ = _write_pair(workspace / "scale", (1000, 700), [])
+    page.set_viewport_size({"width": 1600, "height": 1000})
+    page.goto(f"{server_url}/#/editor?file={quote(str(reference))}")
+    canvas = page.locator(".editor-canvas canvas").first
+    expect(canvas).to_be_visible()
+
+    def canvas_width() -> float:
+        return canvas.bounding_box()["width"]
+
+    side_x = page.locator(".editor-side").bounding_box()["x"]
+    assert side_x < canvas.bounding_box()["x"]
+    # fit: min(1, 900 / 1000, 640 / 700) = 0.9
+    expect(page.get_by_test_id("editor-scale-input")).to_have_value("90")
+    assert abs(canvas_width() - 900) <= 2
+
+    page.fill('[data-testid="editor-scale-input"]', "50")
+    expect(page.get_by_test_id("editor-scale")).to_have_value("50")
+    assert abs(canvas_width() - 500) <= 2
+    assert page.locator(".editor-side").bounding_box()["x"] == side_x
+
+    page.click('[data-testid="editor-scale-fit"]')
+    expect(page.get_by_test_id("editor-scale-input")).to_have_value("90")
