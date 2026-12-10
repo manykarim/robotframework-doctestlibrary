@@ -442,7 +442,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
           value={Math.round(scale * 100)}
           onChange={(e) => {
             setScaleDraft(null);
-            applyPercent(parseInt(e.target.value, 10));
+            applyPercent(Number.parseInt(e.target.value, 10));
           }}
         />
         <input
@@ -455,7 +455,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
           value={scaleDraft ?? String(Math.round(scale * 100))}
           onChange={(e) => {
             setScaleDraft(e.target.value);
-            const percent = parseInt(e.target.value, 10);
+            const percent = Number.parseInt(e.target.value, 10);
             if (percent >= minPercent && percent <= maxPercent) setUserScale(percent / 100);
           }}
           onBlur={commitScaleDraft}
