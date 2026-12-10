@@ -176,7 +176,7 @@ input, select, textarea {
 .success { color: var(--ok-soft-text); background: var(--ok-soft); padding: 8px 12px; border-radius: var(--radius-sm); }
 .editor-layout { display: flex; gap: 16px; align-items: flex-start; }
 .editor-canvas { border: 1px solid var(--border-strong); background: var(--page-backdrop); }
-.editor-side { order: -1; width: 360px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; }
+.editor-side { width: 360px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; }
 .mask-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow: auto; }
 .mask-row {
   display: flex; gap: 6px; align-items: center;

@@ -21,6 +21,10 @@ const UNIT_FACTORS: Record<Unit, (dpi: number) => number> = {
 const toPx = (value: number, unit: Unit, dpi: number) => value * UNIT_FACTORS[unit](dpi);
 const fromPx = (px: number, unit: Unit, dpi: number) => px / UNIT_FACTORS[unit](dpi);
 const round2 = (value: number) => Math.round(value * 100) / 100;
+const MIN_PERCENT = 10;
+// Three Konva layers allocate high-DPI canvases; bound memory and canvas dimensions.
+const MAX_LAYER_PIXELS = 50_000_000;
+const MAX_CANVAS_SIDE = 32_767;
 
 /** Client-side mirror of IgnoreAreaManager's shorthand rules ("top:10;bottom:5"). */
 function parseShorthand(input: string): MaskEntry[] | null {
@@ -65,6 +69,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
   const [diffRegions, setDiffRegions] = useState<Region[]>([]);
   const [showDiffRegions, setShowDiffRegions] = useState(true);
   const [userScale, setUserScale] = useState<number | null>(null);
+  const [scaleDraft, setScaleDraft] = useState<string | null>(null);
   const [message, setMessage] = useState<{ kind: string; text: string } | null>(null);
   const [recompareResult, setRecompareResult] = useState<string | null>(null);
   const [recompareAllowed, setRecompareAllowed] = useState(true);
@@ -73,6 +78,11 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const comparisonId = query.get("comparison") ? parseInt(query.get("comparison")!, 10) : null;
   const drawState = useRef<{ startX: number; startY: number; index: number } | null>(null);
+
+  useEffect(() => {
+    setUserScale(null);
+    setScaleDraft(null);
+  }, [docFile]);
 
   // Load page rendering
   useEffect(() => {
@@ -156,7 +166,22 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
 
   // fit both dimensions so tall pages do not overflow the viewport
   const fitScale = Math.min(1, 900 / imageSize.width, 640 / imageSize.height);
-  const scale = userScale ?? fitScale;
+  const pixelRatio = Konva.pixelRatio || 1;
+  const maxScale = Math.min(
+    4,
+    Math.sqrt(MAX_LAYER_PIXELS / (imageSize.width * imageSize.height)) / pixelRatio,
+    MAX_CANVAS_SIDE / (Math.max(imageSize.width, imageSize.height) * pixelRatio),
+  );
+  const maxPercent = Math.max(1, Math.floor(maxScale * 100));
+  const minPercent = Math.min(MIN_PERCENT, maxPercent);
+  const scale = Math.min(userScale ?? fitScale, maxPercent / 100);
+  const applyPercent = (percent: number) =>
+    setUserScale(Math.min(maxPercent, Math.max(minPercent, percent)) / 100);
+  const commitScaleDraft = () => {
+    const percent = Number.parseInt(scaleDraft ?? "", 10);
+    if (Number.isFinite(percent)) applyPercent(percent);
+    setScaleDraft(null);
+  };
 
   const updateMask = (index: number, patch: Partial<MaskEntry>) => {
     setMasks((current) => current.map((mask, i) => (i === index ? { ...mask, ...patch } : mask)));
@@ -411,27 +436,39 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
           id="editor-scale"
           data-testid="editor-scale"
           type="range"
-          min={10}
-          max={200}
-          step={5}
+          min={minPercent}
+          max={maxPercent}
+          step={1}
           value={Math.round(scale * 100)}
-          onChange={(e) => setUserScale(parseInt(e.target.value, 10) / 100)}
+          onChange={(e) => {
+            setScaleDraft(null);
+            applyPercent(parseInt(e.target.value, 10));
+          }}
         />
         <input
           data-testid="editor-scale-input"
+          aria-label="Scale in percent"
           type="number"
-          min={10}
-          max={400}
+          min={minPercent}
+          max={maxPercent}
           step={5}
-          value={Math.round(scale * 100)}
+          value={scaleDraft ?? String(Math.round(scale * 100))}
           onChange={(e) => {
+            setScaleDraft(e.target.value);
             const percent = parseInt(e.target.value, 10);
-            if (percent >= 10 && percent <= 400) setUserScale(percent / 100);
+            if (percent >= minPercent && percent <= maxPercent) setUserScale(percent / 100);
+          }}
+          onBlur={commitScaleDraft}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") commitScaleDraft();
           }}
           style={{ width: 70 }}
         />
         <span className="note">%</span>
-        <button data-testid="editor-scale-fit" onClick={() => setUserScale(null)}>Fit</button>
+        <button data-testid="editor-scale-fit" onClick={() => {
+          setUserScale(null);
+          setScaleDraft(null);
+        }}>Fit</button>
       </div>
 
       {message && (
@@ -446,70 +483,6 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
       )}
 
       <div className="editor-layout">
-        {!docFile ? (
-          <div className="empty-state" data-testid="empty-editor" style={{ flex: 1 }}>
-            <span className="empty-icon">🖼</span>
-            <h2>No document loaded</h2>
-            <p className="note">
-              Open the image or PDF you want to mask: <strong>Browse…</strong> picks a file the
-              server can see, <strong>Upload…</strong> sends one from this machine. Coming from a
-              comparison? Use its <em>Add ignore mask</em> button to arrive pre-seeded.
-            </p>
-          </div>
-        ) : (
-        <Stage
-          width={imageSize.width * scale}
-          height={imageSize.height * scale}
-          scaleX={scale}
-          scaleY={scale}
-          className="editor-canvas"
-          onMouseDown={onStageMouseDown}
-          onMouseMove={onStageMouseMove}
-          onMouseUp={onStageMouseUp}
-          data-testid="editor-stage"
-        >
-          <Layer listening={false}>
-            {image && <KonvaImage image={image} width={imageSize.width} height={imageSize.height} />}
-          </Layer>
-          <Layer listening={false}>
-            {showDiffRegions &&
-              diffRegions.map((region, index) => (
-                <Rect
-                  key={`diff-${index}`}
-                  x={region.x} y={region.y} width={region.width} height={region.height}
-                  stroke="#ff9800" strokeWidth={2 / scale} dash={[6, 4]}
-                />
-              ))}
-            {previewBoxes.map((box, index) => (
-              <Rect
-                key={`preview-${index}`}
-                x={box.x} y={box.y} width={box.width} height={box.height}
-                fill="rgba(37,99,235,0.35)" stroke="#2563eb" strokeWidth={1.5 / scale}
-              />
-            ))}
-            {masks.map((mask, index) =>
-              mask.type === "area" ? (
-                <AreaBand key={`area-${index}`} mask={mask} size={imageSize} />
-              ) : null,
-            )}
-          </Layer>
-          <Layer>
-            {masks.map((mask, index) =>
-              mask.type === "coordinates" ? (
-                <CoordRect
-                  key={`coord-${index}`}
-                  mask={mask}
-                  dpi={effectiveDpi}
-                  selected={selected === index}
-                  onSelect={() => setSelected(index)}
-                  onChange={(patch) => updateMask(index, patch)}
-                />
-              ) : null,
-            )}
-          </Layer>
-        </Stage>
-        )}
-
         <div className="editor-side">
           <div className="pane">
             <strong>Masks</strong>
@@ -601,6 +574,69 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
             <button data-testid="import-button" onClick={importMasks}>Import</button>
           </div>
         </div>
+        {!docFile ? (
+          <div className="empty-state" data-testid="empty-editor" style={{ flex: 1 }}>
+            <span className="empty-icon">🖼</span>
+            <h2>No document loaded</h2>
+            <p className="note">
+              Open the image or PDF you want to mask: <strong>Browse…</strong> picks a file the
+              server can see, <strong>Upload…</strong> sends one from this machine. Coming from a
+              comparison? Use its <em>Add ignore mask</em> button to arrive pre-seeded.
+            </p>
+          </div>
+        ) : (
+        <Stage
+          width={imageSize.width * scale}
+          height={imageSize.height * scale}
+          scaleX={scale}
+          scaleY={scale}
+          className="editor-canvas"
+          onMouseDown={onStageMouseDown}
+          onMouseMove={onStageMouseMove}
+          onMouseUp={onStageMouseUp}
+          data-testid="editor-stage"
+        >
+          <Layer listening={false}>
+            {image && <KonvaImage image={image} width={imageSize.width} height={imageSize.height} />}
+          </Layer>
+          <Layer listening={false}>
+            {showDiffRegions &&
+              diffRegions.map((region, index) => (
+                <Rect
+                  key={`diff-${index}`}
+                  x={region.x} y={region.y} width={region.width} height={region.height}
+                  stroke="#ff9800" strokeWidth={2 / scale} dash={[6, 4]}
+                />
+              ))}
+            {previewBoxes.map((box, index) => (
+              <Rect
+                key={`preview-${index}`}
+                x={box.x} y={box.y} width={box.width} height={box.height}
+                fill="rgba(37,99,235,0.35)" stroke="#2563eb" strokeWidth={1.5 / scale}
+              />
+            ))}
+            {masks.map((mask, index) =>
+              mask.type === "area" ? (
+                <AreaBand key={`area-${index}`} mask={mask} size={imageSize} />
+              ) : null,
+            )}
+          </Layer>
+          <Layer>
+            {masks.map((mask, index) =>
+              mask.type === "coordinates" ? (
+                <CoordRect
+                  key={`coord-${index}`}
+                  mask={mask}
+                  dpi={effectiveDpi}
+                  selected={selected === index}
+                  onSelect={() => setSelected(index)}
+                  onChange={(patch) => updateMask(index, patch)}
+                />
+              ) : null,
+            )}
+          </Layer>
+        </Stage>
+        )}
       </div>
     </div>
   );
