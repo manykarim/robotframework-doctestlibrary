@@ -173,10 +173,23 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
     MAX_CANVAS_SIDE / (Math.max(imageSize.width, imageSize.height) * pixelRatio),
   );
   const maxPercent = Math.max(1, Math.floor(maxScale * 100));
-  const minPercent = Math.min(MIN_PERCENT, maxPercent);
-  const scale = Math.min(userScale ?? fitScale, maxPercent / 100);
+  // A page that fits below MIN_PERCENT can be zoomed out to its fit, and its
+  // lowest value stands for the exact fit (3.56 % rather than the 4 % shown).
+  const fitBelowMin = fitScale * 100 < MIN_PERCENT;
+  const minPercent = Math.min(
+    maxPercent,
+    fitBelowMin ? Math.max(1, Math.round(fitScale * 100)) : MIN_PERCENT,
+  );
+  const lowestScale = fitBelowMin ? fitScale : MIN_PERCENT / 100;
+  // a zoom kept from another page of the document stays within this page's limits
+  const scale = userScale === null
+    ? Math.min(fitScale, maxPercent / 100)
+    : Math.min(maxPercent / 100, Math.max(lowestScale, userScale));
+  const shownPercent = Math.max(1, Math.round(scale * 100));
+  const choosePercent = (percent: number) =>
+    setUserScale(fitBelowMin && percent <= minPercent ? null : percent / 100);
   const applyPercent = (percent: number) =>
-    setUserScale(Math.min(maxPercent, Math.max(minPercent, percent)) / 100);
+    choosePercent(Math.min(maxPercent, Math.max(minPercent, percent)));
   const commitScaleDraft = () => {
     const percent = Number.parseInt(scaleDraft ?? "", 10);
     if (Number.isFinite(percent)) applyPercent(percent);
@@ -439,7 +452,7 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
           min={minPercent}
           max={maxPercent}
           step={1}
-          value={Math.round(scale * 100)}
+          value={shownPercent}
           onChange={(e) => {
             setScaleDraft(null);
             applyPercent(Number.parseInt(e.target.value, 10));
@@ -451,12 +464,12 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
           type="number"
           min={minPercent}
           max={maxPercent}
-          step={5}
-          value={scaleDraft ?? String(Math.round(scale * 100))}
+          step={1}
+          value={scaleDraft ?? String(shownPercent)}
           onChange={(e) => {
             setScaleDraft(e.target.value);
             const percent = Number.parseInt(e.target.value, 10);
-            if (percent >= minPercent && percent <= maxPercent) setUserScale(percent / 100);
+            if (percent >= minPercent && percent <= maxPercent) choosePercent(percent);
           }}
           onBlur={commitScaleDraft}
           onKeyDown={(e) => {
