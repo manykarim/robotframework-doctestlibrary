@@ -295,6 +295,9 @@ def test_mask_editor_scale_resizes_canvas_and_keeps_masks_panel_left(page: Page,
     expect(field).to_have_value("1")
     assert abs(canvas_width() - 900) <= 2
     field.press_sequentially("50")
+    # a value within the limits applies while typing, before Enter
+    expect(slider).to_have_value("150")
+    assert abs(canvas_width() - 1500) <= 2
     field.press("Enter")
     expect(field).to_have_value("150")
     assert abs(canvas_width() - 1500) <= 2
@@ -365,7 +368,11 @@ def test_mask_editor_high_dpi_zoom_stays_drawn(browser, server_url, workspace, s
         field = page.get_by_test_id("editor-scale-input")
         slider = page.get_by_test_id("editor-scale")
         fitted_percent = round(min(1, 900 / size[0], 640 / size[1]) * 100)
+        lowest = str(min(10, fitted_percent))
         expect(field).to_have_value(str(fitted_percent))
+        expect(slider).to_have_value(str(fitted_percent))
+        expect(field).to_have_attribute("min", lowest)
+        expect(slider).to_have_attribute("min", lowest)
         maximum = int(field.get_attribute("max"))
         assert 10 <= maximum < 400
         expect(slider).to_have_attribute("max", str(maximum))
@@ -389,7 +396,7 @@ def test_mask_editor_high_dpi_zoom_stays_drawn(browser, server_url, workspace, s
             assert max(width, height) <= 32_767
         slider.focus()
         slider.press("Home")
-        expect(field).to_have_value("10")
+        expect(field).to_have_value(lowest)
         slider.press("End")
         expect(field).to_have_value(str(maximum))
     finally:
@@ -412,3 +419,76 @@ def test_mask_editor_zoom_is_kept_between_document_pages(page: Page, server_url,
     expect(page.get_by_text("page 2/2", exact=True)).to_be_visible()
     expect(field).to_have_value("150")
     expect(page.locator(".editor-canvas canvas").first).to_have_css("width", "540px")
+
+
+def test_mask_editor_lowest_zoom_of_a_tall_page_is_its_fit(page: Page, server_url, workspace):
+    # fit: 640 / 18000 = 3.56 %, shown as 4; drawn 640 px tall, while 4 % would be 720 px
+    reference, _ = _write_pair(workspace / "scale-tall", (400, 18000), [], name="tall")
+    page.set_viewport_size({"width": 1600, "height": 1000})
+    page.goto(f"{server_url}/#/editor?file={quote(str(reference))}")
+    canvas = page.locator(".editor-canvas canvas").first
+    expect(canvas).to_be_visible()
+    field = page.get_by_test_id("editor-scale-input")
+    slider = page.get_by_test_id("editor-scale")
+
+    def expect_fit():
+        expect(field).to_have_value("4")
+        expect(slider).to_have_value("4")
+        assert abs(canvas.bounding_box()["height"] - 640) <= 2
+
+    def zoom_to_50():
+        field.select_text()
+        field.press_sequentially("50")
+        field.press("Enter")
+        expect(slider).to_have_value("50")
+        assert abs(canvas.bounding_box()["height"] - 9000) <= 2
+
+    expect_fit()
+    expect(field).to_have_attribute("min", "4")
+    expect(slider).to_have_attribute("min", "4")
+
+    zoom_to_50()
+    slider.focus()
+    slider.press("Home")
+    expect_fit()
+
+    zoom_to_50()
+    field.select_text()
+    field.press_sequentially("4")
+    expect_fit()
+
+    zoom_to_50()
+    field.select_text()
+    field.press_sequentially("1")
+    field.press("Tab")
+    expect_fit()
+
+    zoom_to_50()
+    field.press("ArrowUp")
+    expect(field).to_have_value("51")
+    expect(slider).to_have_value("51")
+
+
+def test_mask_editor_zoom_stays_within_the_next_pages_limits(page: Page, server_url, workspace):
+    # page 1 fits at 640 / 14000 = 4.6 %, page 2 at 100 % with a lowest zoom of 10 %
+    document = workspace / "scale-mixed-pages.pdf"
+    with fitz.open() as pdf:
+        pdf.new_page(width=360, height=14000)
+        pdf.new_page(width=360, height=500)
+        pdf.save(document)
+    page.goto(f"{server_url}/#/editor?file={quote(str(document))}&dpi=72")
+    expect(page.get_by_text("page 1/2", exact=True)).to_be_visible()
+    field = page.get_by_test_id("editor-scale-input")
+    slider = page.get_by_test_id("editor-scale")
+    expect(field).to_have_value("5")
+    field.select_text()
+    field.press_sequentially("6")
+    field.press("Enter")
+    expect(slider).to_have_value("6")
+
+    page.get_by_role("button", name="▶", exact=True).click()
+    expect(page.get_by_text("page 2/2", exact=True)).to_be_visible()
+    expect(field).to_have_value("10")
+    expect(slider).to_have_value("10")
+    canvas = page.locator(".editor-canvas canvas").first
+    assert abs(canvas.bounding_box()["height"] - 50) <= 2
