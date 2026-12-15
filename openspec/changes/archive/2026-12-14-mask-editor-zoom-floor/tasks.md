@@ -32,4 +32,4 @@ All in `e2e/test_viewer_fixes.py`. Compare canvas heights, not widths, at the fi
 ## 3. Verification
 
 - [x] 3.1 Full e2e suite on Chromium passes: `npm run build` in `frontend/`, then `uv run --locked --no-build pytest e2e --browser chromium`.
-- [ ] 3.2 CI green on the pull request.
+- [x] 3.2 CI green on the pull request (#195).
