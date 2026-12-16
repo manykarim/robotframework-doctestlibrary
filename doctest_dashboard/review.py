@@ -68,7 +68,10 @@ def _nearest_existing(path: Path) -> Path:
     return probe
 
 
-def _paths_for_promotion(config: AppConfig, comparison: Dict[str, Any]) -> tuple:
+def _paths_for_promotion(config: AppConfig, comparison: Dict[str, Any],
+                         candidate_override: Optional[str] = None,
+                         reference_override: Optional[str] = None,
+                         check_reference: bool = False) -> tuple:
     """Validated (reference, candidate) paths, or a ReviewError: 403 outside the
     roots, 409 when there is nothing promotable (no file, a URL reference,
     differing formats)."""
@@ -94,10 +97,46 @@ def _paths_for_promotion(config: AppConfig, comparison: Dict[str, Any]) -> tuple
             status_code=409)
     reference_path = Path(reference)
     candidate_path = Path(candidate)
-    if not candidate_path.is_file():
-        raise ReviewError(f"Candidate file no longer exists: {candidate}", status_code=409)
+    if candidate_override is not None:
+        if candidate_path.is_file() and config.is_within_roots(candidate_path):
+            raise ReviewError("The original candidate file exists; a replacement cannot be used.", status_code=409)
+        expected_name = candidate.replace("\\", "/").rsplit("/", 1)[-1]
+        replacement = Path(candidate_override)
+        if not expected_name or replacement.name != expected_name:
+            raise ReviewError(f"Replacement candidate must be named {expected_name!r}.", status_code=400)
+        if not replacement.is_file():
+            raise ReviewError(f"Replacement candidate file no longer exists: {candidate_override}", status_code=409)
+        candidate_path = replacement
+    elif not candidate_path.is_file():
+        raise ReviewError(
+            f"Candidate file no longer exists: {candidate}", status_code=409,
+            code="candidate_missing", candidate_name=candidate.replace("\\", "/").rsplit("/", 1)[-1])
     if not config.is_within_roots(candidate_path):
+        if candidate_override is None:
+            raise ReviewError(
+                "Candidate path outside configured roots", status_code=403,
+                code="candidate_outside_roots", candidate_name=candidate.replace("\\", "/").rsplit("/", 1)[-1])
         raise ReviewError("Candidate path outside configured roots", status_code=403)
+    reference_in_roots = config.is_within_roots(_nearest_existing(reference_path))
+    if reference_override is not None:
+        if reference_path.exists() and reference_in_roots:
+            raise ReviewError("The original reference file exists; a replacement cannot be used.", status_code=409)
+        expected_name = reference.replace("\\", "/").rsplit("/", 1)[-1]
+        replacement = Path(reference_override)
+        if not expected_name or replacement.name != expected_name:
+            raise ReviewError(f"Replacement reference must be named {expected_name!r}.", status_code=400)
+        if not replacement.is_file():
+            raise ReviewError(f"Replacement reference file no longer exists: {reference_override}", status_code=409)
+        reference_path = replacement
+    elif check_reference and not reference_path.exists():
+        raise ReviewError(
+            f"Reference file no longer exists: {reference}", status_code=409,
+            code="reference_missing", reference_name=reference.replace("\\", "/").rsplit("/", 1)[-1],
+            can_use_recorded_path=reference_in_roots)
+    elif check_reference and not reference_in_roots:
+        raise ReviewError(
+            "Reference path outside configured roots", status_code=403,
+            code="reference_outside_roots", reference_name=reference.replace("\\", "/").rsplit("/", 1)[-1])
     # The reference may not exist yet (a missing baseline, maybe in a new split
     # directory): validate the closest existing ancestor instead.
     if not config.is_within_roots(_nearest_existing(reference_path)):
@@ -159,10 +198,14 @@ def accept_comparison(
     comparison_id: int,
     actor: Optional[str] = None,
     reason: Optional[str] = None,
+    candidate_path: Optional[str] = None,
+    reference_path: Optional[str] = None,
+    check_reference: bool = False,
 ) -> Dict[str, Any]:
     """Promote the candidate document/image to be the new reference."""
     comparison = _get_comparison(database, comparison_id)
-    reference_path, candidate_path = _paths_for_promotion(config, comparison)
+    reference_path, candidate_path = _paths_for_promotion(
+        config, comparison, candidate_path, reference_path, check_reference)
     prev_hash = _sha256(reference_path)
     reference_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(candidate_path, reference_path)
@@ -211,6 +254,9 @@ def accept_page(
     page_id: int,
     actor: Optional[str] = None,
     reason: Optional[str] = None,
+    candidate_path: Optional[str] = None,
+    reference_path: Optional[str] = None,
+    check_reference: bool = False,
 ) -> Dict[str, Any]:
     """Accept a single page.
 
@@ -231,7 +277,8 @@ def accept_page(
             "the intended change instead.",
             status_code=409,
             alternatives=["accept_document", "create_mask"])
-    result = accept_comparison(database, config, comparison["id"], actor, reason)
+    result = accept_comparison(database, config, comparison["id"], actor, reason,
+                               candidate_path, reference_path, check_reference)
     database.set_page_state(page_id, "accepted")
     result["page_id"] = page_id
     return result

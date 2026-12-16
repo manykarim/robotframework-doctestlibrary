@@ -92,7 +92,7 @@ doctest-dashboard ingest results/output.xml
 
 Re-ingesting the same `output.xml` path updates the run instead of duplicating it. Pabot-merged outputs work — each comparison carries its own sidecar.
 
-> Note on uploaded runs: reference/candidate *source documents* usually live outside the output folder, so for uploads from another machine those paths may not resolve — reviewing diffs works fully (the images travel with the upload), while accept/recompare need the source files to exist on the server.
+> Note on uploaded runs: reference/candidate *source documents* usually live outside the output folder, so for uploads from another machine those paths may not resolve — reviewing diffs works fully (the images travel with the upload). When accepting, you can pick a same-named candidate or reference if the recorded file is missing or outside the configured roots. Picked files must be on the server under a configured root. Recompare still needs the original source paths.
 
 The ingester reads comparison status at **keyword level**, so failures wrapped in `Run Keyword And Expect Error` are still recorded as failing comparisons.
 
@@ -129,7 +129,7 @@ Housekeeping: runs can be **deleted** from the run list (dashboard records and a
    A failing page always has somewhere to look: when every change is smaller than the region size, the library outlines the changed pixels individually and adds a page note saying so. Results without any region (older results, or images of different sizes) show a notice pointing to blink, overlay or the diff image, whichever the page has. Notes the library recorded for a page are listed above the viewer.
 
 3. Decide:
-   - **Accept page / Accept document** — copies the candidate file over the reference (identical layout to a `REFERENCE_RUN`), records actor, reason, and SHA-256 before/after in the audit table, and marks the comparison `accepted`. For **multi-page PDFs**, page-level accept is impossible at file level — the UI offers document-level accept or mask creation instead, and never silently writes partial files. Accept is refused (no file is written) when there is no reference file (for example a ticket dictionary), when the reference was downloaded from a URL, or when reference and candidate are different formats (a PCL job cannot replace a PDF reference); paths outside the configured roots are refused with 403.
+   - **Accept page / Accept document** — copies the candidate file over the reference (identical layout to a `REFERENCE_RUN`), records actor, reason, and SHA-256 before/after in the audit table, and marks the comparison `accepted`. If the recorded candidate or reference is missing or outside the configured roots, choose a same-named file in the server's configured roots; closing the picker cancels acceptance. For a missing reference inside a root, **Use recorded path** retains the option to create a new baseline. For **multi-page PDFs**, page-level accept is impossible at file level — the UI offers document-level accept or mask creation instead, and never silently writes partial files. Accept is refused (no file is written) when there is no reference file (for example a ticket dictionary), when the reference was downloaded from a URL, or when reference and candidate are different formats (a PCL job cannot replace a PDF reference); paths outside the configured roots are refused with 403.
    - **Reject** — stores the reason, marks the comparison `rejected`, and **Download bug data** gives you a ZIP with reference, candidate, all failing diff images, the sidecar JSON, and decision metadata — ready to attach to a ticket.
 
    **Review by similarity**: the *By similarity* view groups unresolved failures whose differences are identical (same diff-region geometry and pixel content — one layout change hitting 50 invoices becomes one card). *Accept group (n)* promotes every member with one confirmed action; strict matching keeps batch accepts safe, and unique failures stay listed individually.
@@ -190,7 +190,7 @@ doctest-dashboard ingest <output.xml>
 | `GET /api/runs`, `GET /api/runs/{id}/tests` | browse; `tests` filters with `status`, `review_state`, `assessment` (`rendering_only`, `dom_identical`, `llm_approve`) and `baseline` (`any`, `created`, `updated`, `missing`) |
 | `PATCH /api/runs/{id}` | set/clear a user label for a run |
 | `GET /api/comparisons/{id}` | full detail incl. pages, sidecar and `recompare_allowed` |
-| `POST /api/pages/{id}/accept`, `POST /api/comparisons/{id}/accept` | baseline promotion |
+| `POST /api/pages/{id}/accept`, `POST /api/comparisons/{id}/accept` | baseline promotion; optional `candidate_path` and `reference_path` select same-named replacements under configured roots; `check_reference` requests a missing/outside-root reference prompt instead of the default behavior |
 | `POST /api/comparisons/{id}/reject`, `GET .../bugdata` | reject + bug bundle |
 | `GET/PUT /api/masks` | masks.json round-trip |
 | `POST /api/mask-preview` | resolve masks to pixel boxes (live preview) |

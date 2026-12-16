@@ -167,6 +167,90 @@ def _browse_to(page: Page, workspace, *names: str) -> None:
         page.click(f'[data-testid="fb-entry-{name}"]')
 
 
+def test_accept_with_relocated_candidate(page: Page, server_url, workspace):
+    base = workspace / "relocated-candidate"
+    output_xml, reference, candidate = make_image_run(base)
+    download = base / "download"
+    download.mkdir()
+    replacement = download / candidate.name
+    shutil.move(str(candidate), str(replacement))
+    shutil.copyfile(REF_IMAGE, download / "wrong-name.png")
+    before = reference.read_bytes()
+
+    ingest_via_ui(page, server_url, output_xml)
+    open_first_failing_comparison(page)
+    page.get_by_test_id("accept-comparison").click()
+    expect(page.get_by_test_id("file-browser")).to_contain_text("candidate.png")
+    page.get_by_test_id("fb-close").click()
+    expect(page.get_by_test_id("action-message")).to_contain_text("Candidate file no longer exists")
+    assert reference.read_bytes() == before
+
+    page.get_by_test_id("accept-comparison").click()
+    _browse_to(page, workspace, "relocated-candidate", "download")
+    expect(page.get_by_test_id("fb-entry-wrong-name.png")).to_have_count(0)
+    page.get_by_test_id("fb-entry-candidate.png").click()
+    expect(page.get_by_test_id("action-message")).to_contain_text("Accepted")
+    expect(page.get_by_test_id("review-state")).to_have_text("accepted")
+    assert reference.read_bytes() == replacement.read_bytes() != before
+
+
+def test_accept_with_both_files_relocated(page: Page, server_url, workspace, tmp_path):
+    base = workspace / "relocated-both"
+    output_xml, reference, candidate = make_image_run(base)
+    external_reference = tmp_path / "reference.png"
+    shutil.copyfile(reference, external_reference)
+    external_candidate = tmp_path / "candidate.png"
+    shutil.copyfile(candidate, external_candidate)
+    sidecar_path = next(path for path in (base / "run" / "doctest_results").glob("*.json")
+                        if path.name != "run.json")
+    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    sidecar["reference"]["path"] = str(external_reference)
+    sidecar["candidate"]["path"] = str(external_candidate)
+    sidecar_path.write_text(json.dumps(sidecar), encoding="utf-8")
+    download = base / "download"
+    download.mkdir()
+    replacement = download / candidate.name
+    shutil.move(str(candidate), str(replacement))
+    before = reference.read_bytes()
+
+    ingest_via_ui(page, server_url, output_xml)
+    open_first_failing_comparison(page)
+
+    def pick_candidate():
+        page.get_by_test_id("accept-comparison").click()
+        _browse_to(page, workspace, "relocated-both", "download", "candidate.png")
+        expect(page.get_by_test_id("file-browser")).to_contain_text("reference.png")
+
+    pick_candidate()
+    page.get_by_test_id("fb-close").click()
+    expect(page.get_by_test_id("action-message")).to_contain_text("outside configured roots")
+    assert reference.read_bytes() == external_reference.read_bytes() == before
+
+    pick_candidate()
+    _browse_to(page, workspace, "relocated-both", "artifacts", "reference.png")
+    expect(page.get_by_test_id("action-message")).to_contain_text("Accepted")
+    expect(page.get_by_test_id("review-state")).to_have_text("accepted")
+    assert reference.read_bytes() == replacement.read_bytes() != before
+    assert external_reference.read_bytes() == before
+
+
+def test_accept_missing_reference_can_use_recorded_path(page: Page, server_url, workspace):
+    base = workspace / "missing-reference"
+    output_xml, reference, candidate = make_image_run(base)
+    reference.unlink()
+    ingest_via_ui(page, server_url, output_xml)
+    open_first_failing_comparison(page)
+    page.get_by_test_id("accept-comparison").click()
+    expect(page.get_by_test_id("file-browser")).to_contain_text("reference.png")
+    page.get_by_test_id("fb-close").click()
+    assert not reference.exists()
+
+    page.get_by_test_id("accept-comparison").click()
+    page.get_by_test_id("fb-use-recorded-path").click()
+    expect(page.get_by_test_id("action-message")).to_contain_text("Accepted")
+    assert reference.read_bytes() == candidate.read_bytes()
+
+
 def test_j5_file_browser_picks_document_and_mask_target(page: Page, server_url, workspace):
     artifacts = workspace / "j5browse" / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)

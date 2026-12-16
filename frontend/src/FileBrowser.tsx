@@ -22,6 +22,7 @@ export interface FileBrowserProps {
   /** Show only files whose name matches (directories always shown). */
   fileFilter?: (name: string) => boolean;
   defaultFilename?: string;
+  onUseRecordedPath?: () => void;
   onSelect: (path: string) => void;
   onClose: () => void;
 }
@@ -55,7 +56,7 @@ function formatSize(size: number | null): string {
 }
 
 export function FileBrowser({
-  title, mode, fileFilter, defaultFilename, onSelect, onClose,
+  title, mode, fileFilter, defaultFilename, onUseRecordedPath, onSelect, onClose,
 }: FileBrowserProps) {
   const [listing, setListing] = useState<BrowseResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -195,6 +196,12 @@ export function FileBrowser({
             >
               Select
             </button>
+          </div>
+        )}
+        {onUseRecordedPath && (
+          <div className="modal-footer">
+            <span className="note">Or attempt to create the reference at its recorded path.</span>
+            <button data-testid="fb-use-recorded-path" onClick={onUseRecordedPath}>Use recorded path</button>
           </div>
         )}
       </div>

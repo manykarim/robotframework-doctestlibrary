@@ -178,6 +178,12 @@ export interface BatchResult {
   skipped: { comparison_id: number; reason: string }[];
 }
 
+export interface AcceptOptions {
+  candidate_path?: string;
+  reference_path?: string;
+  check_reference?: boolean;
+}
+
 export const api = {
   runs: (limit = 100, offset = 0): Promise<RunsPage> =>
     request("GET", `/api/runs?limit=${limit}&offset=${offset}`).then((r) => r.json()),
@@ -197,10 +203,10 @@ export const api = {
     request("GET", `/api/comparisons/${id}`).then((r) => r.json()),
   ingest: (outputXml: string) =>
     request("POST", "/api/ingest", { output_xml: outputXml }).then((r) => r.json()),
-  acceptComparison: (id: number, reason?: string) =>
-    request("POST", `/api/comparisons/${id}/accept`, { reason }).then((r) => r.json()),
-  acceptPage: (id: number, reason?: string) =>
-    request("POST", `/api/pages/${id}/accept`, { reason }).then((r) => r.json()),
+  acceptComparison: (id: number, reason?: string, options?: AcceptOptions) =>
+    request("POST", `/api/comparisons/${id}/accept`, { reason, ...options }).then((r) => r.json()),
+  acceptPage: (id: number, reason?: string, options?: AcceptOptions) =>
+    request("POST", `/api/pages/${id}/accept`, { reason, ...options }).then((r) => r.json()),
   rejectComparison: (id: number, reason?: string) =>
     request("POST", `/api/comparisons/${id}/reject`, { reason }).then((r) => r.json()),
   getMasks: (file: string): Promise<{ file: string; masks: MaskEntry[] }> =>
