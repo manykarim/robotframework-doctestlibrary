@@ -11,7 +11,7 @@ from doctest_dashboard.review import (
     build_bug_bundle,
     reject_comparison,
 )
-from doctest_dashboard.server.schemas import BatchDecisionRequest, DecisionRequest
+from doctest_dashboard.server.schemas import AcceptRequest, BatchDecisionRequest, DecisionRequest
 from doctest_dashboard.server.state import AppState, get_state, require_token
 
 router = APIRouter(dependencies=[Depends(require_token)])
@@ -26,10 +26,11 @@ def _review(state: AppState, action, *args, **kwargs):
 
 
 @router.post("/api/comparisons/{comparison_id}/accept")
-def comparison_accept(comparison_id: int, decision: DecisionRequest,
+def comparison_accept(comparison_id: int, decision: AcceptRequest,
                       state: AppState = Depends(get_state)):
     return _review(state, accept_comparison, comparison_id,
-                   actor=decision.actor, reason=decision.reason)
+                   actor=decision.actor, reason=decision.reason, candidate_path=decision.candidate_path,
+                   reference_path=decision.reference_path, check_reference=decision.check_reference)
 
 
 @router.post("/api/comparisons/accept-batch")
@@ -53,10 +54,11 @@ def run_accept(run_id: int, decision: DecisionRequest,
 
 
 @router.post("/api/pages/{page_id}/accept")
-def page_accept(page_id: int, decision: DecisionRequest,
+def page_accept(page_id: int, decision: AcceptRequest,
                 state: AppState = Depends(get_state)):
     return _review(state, accept_page, page_id,
-                   actor=decision.actor, reason=decision.reason)
+                   actor=decision.actor, reason=decision.reason, candidate_path=decision.candidate_path,
+                   reference_path=decision.reference_path, check_reference=decision.check_reference)
 
 
 @router.post("/api/comparisons/{comparison_id}/reject")

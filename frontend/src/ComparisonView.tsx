@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  api, assetUrl, BASELINE_LABELS, ComparisonDetail, formatScore, hasRenderedDocument, Page,
+  AcceptOptions, api, assetUrl, BASELINE_LABELS, ComparisonDetail, formatScore, hasRenderedDocument, Page,
   pageNotes, Region, SCORE_HELP,
 } from "./api";
 import { useFitToPane, useViewTransform, ZoomPane } from "./ZoomPane";
+import { FileBrowser } from "./FileBrowser";
 
 type Mode = "side-by-side" | "overlay" | "blink" | "swipe" | "highlight";
 const MODES: Mode[] = ["side-by-side", "overlay", "blink", "swipe", "highlight"];
+const DEFAULT_ACCEPT_OPTIONS: AcceptOptions = { check_reference: true };
 
 export function ComparisonView({ comparisonId }: { comparisonId: number }) {
   const [detail, setDetail] = useState<ComparisonDetail | null>(null);
@@ -19,12 +21,17 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
     { same: boolean; reference_text: string; candidate_text: string } | null | "loading"
   >(null);
   const [history, setHistory] = useState<any[]>([]);
+  const [filePicker, setFilePicker] = useState<{
+    id: number; kind: "page" | "document"; missing: "candidate" | "reference";
+    filename: string; options: AcceptOptions; canUseRecordedPath?: boolean;
+  } | null>(null);
 
   const load = () =>
     api.comparison(comparisonId).then(setDetail).catch((e) =>
       setMessage({ kind: "error", text: e.message }),
     );
   useEffect(() => {
+    setFilePicker(null);
     load();
     api.history(comparisonId).then((body) => setHistory(body.history)).catch(() => setHistory([]));
   }, [comparisonId]);
@@ -69,7 +76,7 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
     }
   };
 
-  const act = async (action: () => Promise<any>, successText: string) => {
+  const act = async (action: () => Promise<any>, successText: string, onError?: (error: any) => void) => {
     setMessage(null);
     try {
       await action();
@@ -81,7 +88,32 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
         kind: "error",
         text: alternatives ? `${e.message} (alternatives: ${alternatives.join(", ")})` : e.message,
       });
+      onError?.(e);
     }
+  };
+
+  const accept = (kind: "page" | "document", id: number, options: AcceptOptions = DEFAULT_ACCEPT_OPTIONS) => {
+    const success = kind === "page" ? "Page accepted — baseline promoted" : "Accepted — baseline promoted";
+    void act(
+      () => kind === "page"
+        ? api.acceptPage(id, reason || undefined, options)
+        : api.acceptComparison(id, reason || undefined, options),
+      success,
+      (error) => {
+        if (!options.candidate_path
+            && ["candidate_missing", "candidate_outside_roots"].includes(error.detail?.code)
+            && error.detail.candidate_name) {
+          setFilePicker({ kind, id, missing: "candidate", filename: error.detail.candidate_name, options });
+        } else if (!options.reference_path
+                   && ["reference_missing", "reference_outside_roots"].includes(error.detail?.code)
+                   && error.detail.reference_name) {
+          setFilePicker({
+            kind, id, missing: "reference", filename: error.detail.reference_name, options,
+            canUseRecordedPath: error.detail.can_use_recorded_path === true,
+          });
+        }
+      },
+    );
   };
 
   if (!detail) return <p className="note">Loading…{message && ` ${message.text}`}</p>;
@@ -97,6 +129,27 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
 
   return (
     <div>
+      {filePicker && (
+        <FileBrowser
+          title={`Find ${filePicker.missing}: ${filePicker.filename}`}
+          mode="open"
+          fileFilter={(name) => name === filePicker.filename}
+          onClose={() => setFilePicker(null)}
+          onUseRecordedPath={filePicker.canUseRecordedPath ? () => {
+            const { kind, id, options } = filePicker;
+            setFilePicker(null);
+            accept(kind, id, { ...options, check_reference: false });
+          } : undefined}
+          onSelect={(path) => {
+            const { kind, id, missing, options } = filePicker;
+            setFilePicker(null);
+            accept(kind, id, {
+              ...options,
+              ...(missing === "candidate" ? { candidate_path: path } : { reference_path: path }),
+            });
+          }}
+        />
+      )}
       <div className="toolbar">
         <a href="javascript:history.back()">← Back</a>
         <strong data-testid="comparison-title">{title}</strong>
@@ -290,9 +343,7 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
               className="primary"
               data-testid="accept-page"
               disabled={isDegraded}
-              onClick={() =>
-                act(() => api.acceptPage(page.id, reason || undefined), "Page accepted — baseline promoted")
-              }
+              onClick={() => accept("page", page.id)}
             >
               Accept page
             </button>
@@ -301,9 +352,7 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
             className="primary"
             data-testid="accept-comparison"
             disabled={isDegraded}
-            onClick={() =>
-              act(() => api.acceptComparison(detail.id, reason || undefined), "Accepted — baseline promoted")
-            }
+            onClick={() => accept("document", detail.id)}
           >
             Accept document
           </button>

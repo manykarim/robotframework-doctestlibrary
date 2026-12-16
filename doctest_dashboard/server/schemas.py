@@ -18,6 +18,12 @@ class DecisionRequest(BaseModel):
     reason: Optional[str] = None
 
 
+class AcceptRequest(DecisionRequest):
+    candidate_path: Optional[str] = None
+    reference_path: Optional[str] = None
+    check_reference: bool = False
+
+
 class BatchDecisionRequest(BaseModel):
     ids: List[int]
     actor: Optional[str] = None
