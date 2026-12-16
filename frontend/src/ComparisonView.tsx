@@ -8,6 +8,7 @@ import { FileBrowser } from "./FileBrowser";
 
 type Mode = "side-by-side" | "overlay" | "blink" | "swipe" | "highlight";
 const MODES: Mode[] = ["side-by-side", "overlay", "blink", "swipe", "highlight"];
+const DEFAULT_ACCEPT_OPTIONS: AcceptOptions = { check_reference: true };
 
 export function ComparisonView({ comparisonId }: { comparisonId: number }) {
   const [detail, setDetail] = useState<ComparisonDetail | null>(null);
@@ -91,7 +92,7 @@ export function ComparisonView({ comparisonId }: { comparisonId: number }) {
     }
   };
 
-  const accept = (kind: "page" | "document", id: number, options: AcceptOptions = { check_reference: true }) => {
+  const accept = (kind: "page" | "document", id: number, options: AcceptOptions = DEFAULT_ACCEPT_OPTIONS) => {
     const success = kind === "page" ? "Page accepted — baseline promoted" : "Accepted — baseline promoted";
     void act(
       () => kind === "page"
