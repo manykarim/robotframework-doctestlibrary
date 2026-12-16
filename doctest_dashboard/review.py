@@ -68,6 +68,63 @@ def _nearest_existing(path: Path) -> Path:
     return probe
 
 
+def _recorded_filename(path: str) -> str:
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _replacement_path(recorded: str, replacement: str, kind: str) -> Path:
+    expected_name = _recorded_filename(recorded)
+    path = Path(replacement)
+    if not expected_name or path.name != expected_name:
+        raise ReviewError(f"Replacement {kind} must be named {expected_name!r}.", status_code=400)
+    if not path.is_file():
+        raise ReviewError(f"Replacement {kind} file no longer exists: {replacement}", status_code=409)
+    return path
+
+
+def _candidate_for_promotion(config: AppConfig, candidate: str, override: Optional[str]) -> Path:
+    candidate_path = Path(candidate)
+    if override is not None:
+        if candidate_path.is_file() and config.is_within_roots(candidate_path):
+            raise ReviewError("The original candidate file exists; a replacement cannot be used.", status_code=409)
+        candidate_path = _replacement_path(candidate, override, "candidate")
+    elif not candidate_path.is_file():
+        raise ReviewError(
+            f"Candidate file no longer exists: {candidate}", status_code=409,
+            code="candidate_missing", candidate_name=_recorded_filename(candidate))
+    if not config.is_within_roots(candidate_path):
+        if override is None:
+            raise ReviewError(
+                "Candidate path outside configured roots", status_code=403,
+                code="candidate_outside_roots", candidate_name=_recorded_filename(candidate))
+        raise ReviewError("Candidate path outside configured roots", status_code=403)
+    return candidate_path
+
+
+def _reference_for_promotion(config: AppConfig, reference: str, override: Optional[str],
+                             check_reference: bool) -> Path:
+    reference_path = Path(reference)
+    reference_in_roots = config.is_within_roots(_nearest_existing(reference_path))
+    if override is not None:
+        if reference_path.exists() and reference_in_roots:
+            raise ReviewError("The original reference file exists; a replacement cannot be used.", status_code=409)
+        reference_path = _replacement_path(reference, override, "reference")
+    elif check_reference and not reference_path.exists():
+        raise ReviewError(
+            f"Reference file no longer exists: {reference}", status_code=409,
+            code="reference_missing", reference_name=_recorded_filename(reference),
+            can_use_recorded_path=reference_in_roots)
+    elif check_reference and not reference_in_roots:
+        raise ReviewError(
+            "Reference path outside configured roots", status_code=403,
+            code="reference_outside_roots", reference_name=_recorded_filename(reference))
+    # The reference may not exist yet (a missing baseline, maybe in a new split
+    # directory): validate the closest existing ancestor instead.
+    if not config.is_within_roots(_nearest_existing(reference_path)):
+        raise ReviewError("Reference path outside configured roots", status_code=403)
+    return reference_path
+
+
 def _paths_for_promotion(config: AppConfig, comparison: Dict[str, Any],
                          candidate_override: Optional[str] = None,
                          reference_override: Optional[str] = None,
@@ -95,52 +152,8 @@ def _paths_for_promotion(config: AppConfig, comparison: Dict[str, Any],
             "Comparison has no recorded reference/candidate paths "
             "(degraded record — re-run with result_json enabled)",
             status_code=409)
-    reference_path = Path(reference)
-    candidate_path = Path(candidate)
-    if candidate_override is not None:
-        if candidate_path.is_file() and config.is_within_roots(candidate_path):
-            raise ReviewError("The original candidate file exists; a replacement cannot be used.", status_code=409)
-        expected_name = candidate.replace("\\", "/").rsplit("/", 1)[-1]
-        replacement = Path(candidate_override)
-        if not expected_name or replacement.name != expected_name:
-            raise ReviewError(f"Replacement candidate must be named {expected_name!r}.", status_code=400)
-        if not replacement.is_file():
-            raise ReviewError(f"Replacement candidate file no longer exists: {candidate_override}", status_code=409)
-        candidate_path = replacement
-    elif not candidate_path.is_file():
-        raise ReviewError(
-            f"Candidate file no longer exists: {candidate}", status_code=409,
-            code="candidate_missing", candidate_name=candidate.replace("\\", "/").rsplit("/", 1)[-1])
-    if not config.is_within_roots(candidate_path):
-        if candidate_override is None:
-            raise ReviewError(
-                "Candidate path outside configured roots", status_code=403,
-                code="candidate_outside_roots", candidate_name=candidate.replace("\\", "/").rsplit("/", 1)[-1])
-        raise ReviewError("Candidate path outside configured roots", status_code=403)
-    reference_in_roots = config.is_within_roots(_nearest_existing(reference_path))
-    if reference_override is not None:
-        if reference_path.exists() and reference_in_roots:
-            raise ReviewError("The original reference file exists; a replacement cannot be used.", status_code=409)
-        expected_name = reference.replace("\\", "/").rsplit("/", 1)[-1]
-        replacement = Path(reference_override)
-        if not expected_name or replacement.name != expected_name:
-            raise ReviewError(f"Replacement reference must be named {expected_name!r}.", status_code=400)
-        if not replacement.is_file():
-            raise ReviewError(f"Replacement reference file no longer exists: {reference_override}", status_code=409)
-        reference_path = replacement
-    elif check_reference and not reference_path.exists():
-        raise ReviewError(
-            f"Reference file no longer exists: {reference}", status_code=409,
-            code="reference_missing", reference_name=reference.replace("\\", "/").rsplit("/", 1)[-1],
-            can_use_recorded_path=reference_in_roots)
-    elif check_reference and not reference_in_roots:
-        raise ReviewError(
-            "Reference path outside configured roots", status_code=403,
-            code="reference_outside_roots", reference_name=reference.replace("\\", "/").rsplit("/", 1)[-1])
-    # The reference may not exist yet (a missing baseline, maybe in a new split
-    # directory): validate the closest existing ancestor instead.
-    if not config.is_within_roots(_nearest_existing(reference_path)):
-        raise ReviewError("Reference path outside configured roots", status_code=403)
+    candidate_path = _candidate_for_promotion(config, candidate, candidate_override)
+    reference_path = _reference_for_promotion(config, reference, reference_override, check_reference)
     reference_format = reference_ref.get("format") if reference_path.exists() else None
     candidate_format = candidate_ref.get("format")
     if reference_format and candidate_format and reference_format != candidate_format:
