@@ -21,6 +21,13 @@ const UNIT_FACTORS: Record<Unit, (dpi: number) => number> = {
 const toPx = (value: number, unit: Unit, dpi: number) => value * UNIT_FACTORS[unit](dpi);
 const fromPx = (px: number, unit: Unit, dpi: number) => px / UNIT_FACTORS[unit](dpi);
 const round2 = (value: number) => Math.round(value * 100) / 100;
+const maskAppliesToPage = (mask: MaskEntry, pageNo: number) => {
+  if (mask.page == null) return true;
+  if (typeof mask.page === "number") return mask.page === pageNo;
+  if (typeof mask.page !== "string") return false;
+  const page = mask.page.trim();
+  return page.toLowerCase() === "all" || (/^\d+$/.test(page) && Number(page) === pageNo);
+};
 const MIN_PERCENT = 10;
 // Three Konva layers allocate high-DPI canvases; bound memory and canvas dimensions.
 const MAX_LAYER_PIXELS = 50_000_000;
@@ -629,14 +636,14 @@ export function MaskEditor({ routeQuery }: { routeQuery: string }) {
               />
             ))}
             {masks.map((mask, index) =>
-              mask.type === "area" ? (
+              mask.type === "area" && maskAppliesToPage(mask, pageNo) ? (
                 <AreaBand key={`area-${index}`} mask={mask} size={imageSize} />
               ) : null,
             )}
           </Layer>
           <Layer>
             {masks.map((mask, index) =>
-              mask.type === "coordinates" ? (
+              mask.type === "coordinates" && maskAppliesToPage(mask, pageNo) ? (
                 <CoordRect
                   key={`coord-${index}`}
                   mask={mask}

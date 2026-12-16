@@ -88,6 +88,49 @@ def _write_pair(directory, size, changed_pixels, name="page", delta=32):
     return directory / f"{name}_reference.png", directory / f"{name}_candidate.png"
 
 
+def test_mask_editor_only_draws_masks_on_their_page(page: Page, server_url, workspace):
+    document = workspace / "mask-pages.pdf"
+    with fitz.open() as pdf:
+        pdf.new_page(width=200, height=200)
+        pdf.new_page(width=200, height=200)
+        pdf.save(str(document))
+
+    page.goto(f"{server_url}/#/editor?file={quote(str(document))}")
+    expect(page.get_by_text("page 1/2", exact=True)).to_be_visible()
+    page.get_by_test_id("add-area-mask").click()
+    page.get_by_test_id("prop-page").fill("2")
+    page.get_by_test_id("import-text").fill(json.dumps({
+        "page": " 2 ", "type": "coordinates",
+        "x": 0, "y": 0, "width": 2000, "height": 2000,
+    }))
+    page.get_by_test_id("import-button").click()
+    expect(page.get_by_test_id("mask-row-1")).to_contain_text("coordinates")
+
+    def expect_overlays(area, coordinates):
+        page.wait_for_function(
+            """expected => {
+                const canvases = document.querySelectorAll('.editor-canvas canvas');
+                if (canvases.length !== 3) return false;
+                const alpha = (canvas, x, y) => canvas.getContext('2d').getImageData(
+                    Math.floor(canvas.width * x), Math.floor(canvas.height * y), 1, 1
+                ).data[3] > 0;
+                return alpha(canvases[1], 0.5, 0.05) === expected[0]
+                    && alpha(canvases[2], 0.5, 0.5) === expected[1];
+            }""",
+            arg=[area, coordinates],
+        )
+
+    expect_overlays(False, False)
+    page.get_by_role("button", name="▶").click()
+    expect(page.get_by_text("page 2/2", exact=True)).to_be_visible()
+    expect_overlays(True, True)
+
+    page.get_by_test_id("prop-page").fill("all")
+    page.get_by_role("button", name="◀").click()
+    expect(page.get_by_text("page 1/2", exact=True)).to_be_visible()
+    expect_overlays(True, False)
+
+
 def _compare_suite(pairs):
     tests = "\n".join(
         f"{name}\n    Run Keyword And Expect Error    *\n"
